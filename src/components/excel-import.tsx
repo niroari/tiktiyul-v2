@@ -15,14 +15,15 @@ import { Student, Gender } from "@/lib/types";
 type ParsedStudent = Omit<Student, "id">;
 
 // ─── Parse Excel rows into student objects ────────────────────────────────────
-// Supports Ministry of Education formats. Column positions are detected from
-// the header row (containing "ת.ז") so extra columns (e.g. "שם כיתה") don't
-// shift gender/phone offsets.
+// Supports Ministry of Education formats and simple name+phone lists.
+// Column positions are detected from the header row so extra columns don't
+// shift offsets.
 //
 // Known formats:
-//   Old:     [ת.ז, שם משפחה, שם פרטי, כיתה, מקבילה, טלפון]
-//   New:     [מספר, ת.ז, שם משפחה, שם פרטי, כיתה, מקבילה, מין, טלפון]
-//   New+:    [מספר, ת.ז, שם משפחה, שם פרטי, כיתה, מקבילה, שם כיתה, מין]
+//   Ministry (old):   [ת.ז, שם משפחה, שם פרטי, כיתה, מקבילה, טלפון]
+//   Ministry (new):   [מספר, ת.ז, שם משפחה, שם פרטי, כיתה, מקבילה, מין, טלפון]
+//   Ministry (new+):  [מספר, ת.ז, שם משפחה, שם פרטי, כיתה, מקבילה, שם כיתה, מין]
+//   Simple list:      [מספר, שם פרטי, שם משפחה, (עמודות נוספות), טלפון]
 
 function cv(row: unknown[], idx: number | undefined): string {
   if (idx === undefined) return "";
@@ -30,15 +31,24 @@ function cv(row: unknown[], idx: number | undefined): string {
 }
 
 function parseRows(rows: unknown[][]): ParsedStudent[] {
-  // Find the header row (first row containing "ת.ז")
+  // Find the header row — prefer one containing "ת.ז", then one containing "שם פרטי"
   let colMap: Record<string, number> | null = null;
   let dataStart = 0;
+  let simpleFormat = false;
+
   for (let i = 0; i < Math.min(rows.length, 6); i++) {
     const cells = rows[i].map((c) => String(c ?? "").trim());
     if (cells.includes("ת.ז")) {
       colMap = Object.fromEntries(cells.map((h, idx) => [h, idx]));
       dataStart = i + 1;
+      simpleFormat = false;
       break;
+    }
+    if (!colMap && cells.includes("שם פרטי")) {
+      colMap = Object.fromEntries(cells.map((h, idx) => [h, idx]));
+      dataStart = i + 1;
+      simpleFormat = true;
+      // keep scanning in case a later row has "ת.ז"
     }
   }
 
@@ -48,8 +58,8 @@ function parseRows(rows: unknown[][]): ParsedStudent[] {
     const row = rows[i];
     let last = "", first = "", grade = "", kita = "", genderRaw = "", phone = "", idNumber = "";
 
-    if (colMap) {
-      // Header-guided: column positions come from the detected header row
+    if (colMap && !simpleFormat) {
+      // Ministry format: require a valid ת.ז
       const tzVal = cv(row, colMap["ת.ז"]);
       if (!/^\d{7,9}$/.test(tzVal)) continue;
       idNumber  = tzVal;
@@ -59,8 +69,15 @@ function parseRows(rows: unknown[][]): ParsedStudent[] {
       kita      = cv(row, colMap["מקבילה"]);
       genderRaw = cv(row, colMap["מין"]);
       phone     = cv(row, colMap["טלפון נייד"] ?? colMap["טלפון"]);
+    } else if (colMap && simpleFormat) {
+      // Simple format: just name + phone, no ID required
+      first     = cv(row, colMap["שם פרטי"]);
+      last      = cv(row, colMap["שם משפחה"]);
+      genderRaw = cv(row, colMap["מין"]);
+      phone     = cv(row, colMap["טלפון נייד"] ?? colMap["טלפון"]);
+      if (!first && !last) continue;
     } else {
-      // Fallback: positional detection for headerless files
+      // Headerless positional fallback
       const col0 = String(row[0] ?? "").trim();
       const col1 = String(row[1] ?? "").trim();
       if (/^\d{7,9}$/.test(col1)) {
@@ -81,16 +98,18 @@ function parseRows(rows: unknown[][]): ParsedStudent[] {
     const className = grade && kita ? `${grade}׳${kita}` : grade || kita;
     const gender: Gender = genderRaw === "נ" ? "female" : genderRaw === "ז" ? "male" : "female";
 
-    students.push({
+    const student: ParsedStudent = {
       firstName: first,
       lastName: last,
       class: className,
       gender,
-      phone,
-      idNumber,
       isGoing: true,
       dietaryFlags: { vegetarian: false, vegan: false, glutenFree: false },
-    });
+    };
+    if (phone) student.phone = phone;
+    if (idNumber) student.idNumber = idNumber;
+
+    students.push(student);
   }
 
   return students;
@@ -177,32 +196,63 @@ export function ExcelImport({ onImport }: Props) {
 
           <div className="flex-1 overflow-y-auto space-y-4 py-1">
             {/* Excel format instructions */}
-            <div className="rounded-[var(--radius)] border border-border bg-muted/40 p-3.5 text-xs text-muted-foreground space-y-2">
+            <div className="rounded-[var(--radius)] border border-border bg-muted/40 p-3.5 text-xs text-muted-foreground space-y-3">
               <p className="font-semibold text-foreground text-xs sm:text-sm">פורמט קובץ Excel לייבוא</p>
-              <p>הקובץ צריך לכלול שורת כותרות עם העמודות הבאות (סדר העמודות לא משנה):</p>
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {[
-                  { name: "ת.ז", required: true },
-                  { name: "שם משפחה", required: true },
-                  { name: "שם פרטי", required: true },
-                  { name: "כיתה", required: true },
-                  { name: "מקבילה", required: true },
-                  { name: "מין", required: false },
-                  { name: "טלפון נייד", required: false },
-                ].map(({ name, required }) => (
-                  <span
-                    key={name}
-                    className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-mono border ${
-                      required
-                        ? "bg-white border-border text-foreground font-medium"
-                        : "bg-white border-dashed border-border text-muted-foreground"
-                    }`}
-                  >
-                    {name}
-                    {!required && <span className="mr-1 text-[10px]">(אופציונלי)</span>}
-                  </span>
-                ))}
+
+              {/* Ministry format */}
+              <div className="space-y-1.5">
+                <p className="font-medium text-foreground">פורמט משרד החינוך (עם ת.ז וכיתה):</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { name: "ת.ז", required: true },
+                    { name: "שם משפחה", required: true },
+                    { name: "שם פרטי", required: true },
+                    { name: "כיתה", required: true },
+                    { name: "מקבילה", required: true },
+                    { name: "מין", required: false },
+                    { name: "טלפון נייד", required: false },
+                  ].map(({ name, required }) => (
+                    <span
+                      key={name}
+                      className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-mono border ${
+                        required
+                          ? "bg-white border-border text-foreground font-medium"
+                          : "bg-white border-dashed border-border text-muted-foreground"
+                      }`}
+                    >
+                      {name}
+                      {!required && <span className="mr-1 text-[10px]">(אופציונלי)</span>}
+                    </span>
+                  ))}
+                </div>
               </div>
+
+              {/* Simple list format */}
+              <div className="space-y-1.5">
+                <p className="font-medium text-foreground">פורמט רשימה פשוטה (ללא ת.ז, למש"צים ועוד):</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { name: "שם פרטי", required: true },
+                    { name: "שם משפחה", required: true },
+                    { name: "טלפון", required: false },
+                    { name: "מין", required: false },
+                  ].map(({ name, required }) => (
+                    <span
+                      key={name}
+                      className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-mono border ${
+                        required
+                          ? "bg-white border-border text-foreground font-medium"
+                          : "bg-white border-dashed border-border text-muted-foreground"
+                      }`}
+                    >
+                      {name}
+                      {!required && <span className="mr-1 text-[10px]">(אופציונלי)</span>}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <p className="text-[11px]">הקובץ צריך לכלול שורת כותרות — סדר העמודות לא משנה.</p>
             </div>
 
             {/* Error Message */}
