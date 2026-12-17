@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { useStudents } from "@/hooks/use-students";
-import { subscribeToPendingUpdates, resolvePendingUpdate } from "@/lib/firestore/pending-updates";
+import { subscribeToPendingUpdates, resolvePendingUpdate, approveRoomProposal } from "@/lib/firestore/pending-updates";
 import { updateStudent } from "@/lib/firestore/students";
-import { getAppendix, saveAppendix } from "@/lib/firestore/appendix";
+import { getAppendix, saveAppendix, subscribeToAppendix } from "@/lib/firestore/appendix";
+import { applyRoomProposal, type Room } from "@/lib/rooms";
 import type { PendingUpdate, Student } from "@/lib/types";
 
 // ── Diff helpers ───────────────────────────────────────────────────────────────
@@ -48,11 +49,98 @@ function computeDiff(update: PendingUpdate, current: Student | undefined): DiffR
   return rows;
 }
 
+// ── Room proposal diff ─────────────────────────────────────────────────────────
+
+function RoomProposalDiff({ update, rooms, studentById, classIds }: {
+  update: PendingUpdate;
+  rooms: Room[] | null;
+  studentById: Record<string, Student>;
+  classIds: Set<string>;
+}) {
+  if (!rooms || classIds.size === 0) {
+    return <p className="px-4 py-3 text-sm text-muted-foreground">טוען...</p>;
+  }
+  const { rooms: after, skippedIds } = applyRoomProposal(rooms, update, classIds);
+  const changed = after.flatMap((next, i) => {
+    const prev    = rooms[i];
+    const added   = next.studentIds.filter((id) => !prev.studentIds.includes(id));
+    const removed = prev.studentIds.filter((id) => !next.studentIds.includes(id));
+    const noteChanged = (prev.notes ?? "") !== (next.notes ?? "");
+    return added.length || removed.length || noteChanged
+      ? [{ prev, next, added, removed, noteChanged }]
+      : [];
+  });
+  const name = (id: string) => {
+    const s = studentById[id];
+    return s ? `${s.lastName} ${s.firstName}` : null;
+  };
+
+  return (
+    <div className="px-4 py-3 space-y-3">
+      {changed.length === 0 && (
+        <p className="text-sm text-muted-foreground">לא זוהו שינויים לעומת השיבוץ הקיים.</p>
+      )}
+      {changed.map(({ prev, next, added, removed, noteChanged }) => {
+        const count = next.studentIds.filter((id) => studentById[id]?.isGoing).length;
+        const over  = next.capacity !== undefined && count > next.capacity;
+        return (
+          <div key={next.id} className="flex flex-col sm:flex-row sm:items-start gap-1.5 sm:gap-3">
+            <div className="sm:w-32 flex-shrink-0 text-xs">
+              <p className="font-medium text-foreground">
+                {next.number ? `חדר ${next.number}` : "חדר ללא מספר"} · {next.gender === "female" ? "בנות" : "בנים"}
+              </p>
+              <p className={over ? "text-amber-600 font-medium" : "text-muted-foreground"}>
+                {next.capacity !== undefined ? `${count} מתוך ${next.capacity}` : `${count} תלמידים`}
+                {over ? " — חריגה" : ""}
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap gap-1">
+                {next.studentIds.map((id) => name(id) && (
+                  <span
+                    key={id}
+                    className={`text-xs rounded-full px-2 py-0.5 border ${
+                      added.includes(id)
+                        ? "bg-green-50 border-green-300 text-green-800 font-medium"
+                        : "bg-muted/40 border-border text-muted-foreground"
+                    }`}
+                  >
+                    {added.includes(id) ? "+ " : ""}{name(id)}
+                  </span>
+                ))}
+                {removed.map((id) => name(id) && (
+                  <span key={id} className="text-xs rounded-full px-2 py-0.5 border bg-red-50 border-red-200 text-red-700 line-through">
+                    {name(id)}
+                  </span>
+                ))}
+              </div>
+              {noteChanged && (
+                <p className="text-xs">
+                  <span className="text-muted-foreground">📝 הערה: </span>
+                  <span className="text-muted-foreground line-through">{prev.notes || "—"}</span>
+                  {" ← "}
+                  <span className="font-medium">{next.notes || "—"}</span>
+                </p>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      {skippedIds.length > 0 && (
+        <p className="text-xs text-amber-700">
+          ⚠️ חדר היעד נמחק, ולכן השיבוץ שלהם לא ישתנה: {skippedIds.map(name).filter(Boolean).join(", ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 // ── Component ──────────────────────────────────────────────────────────────────
 
 export function PendingUpdatesClient() {
   const { tripId } = useParams<{ tripId: string }>();
-  const { students } = useStudents(tripId);
+  const { students, loading: studentsLoading } = useStudents(tripId);
+  const [rooms, setRooms] = useState<Room[] | null>(null);
   const [updates, setUpdates] = useState<PendingUpdate[]>([]);
   const [resolving, setResolving] = useState<Record<string, boolean>>({});
 
@@ -60,23 +148,23 @@ export function PendingUpdatesClient() {
     return subscribeToPendingUpdates(tripId, setUpdates);
   }, [tripId]);
 
+  useEffect(() => {
+    return subscribeToAppendix(tripId, "rooms", (raw) => setRooms((raw?.rooms ?? []) as Room[]));
+  }, [tripId]);
+
+  // Room proposals are merged per class, so they can't be approved before students load.
+  const roomsReady = !studentsLoading && rooms !== null;
+
   const studentById = Object.fromEntries(students.map((s) => [s.id, s]));
 
-  async function approveRoomAssignment(update: PendingUpdate) {
-    const raw = await getAppendix(tripId, "rooms");
-    const currentRooms = ((raw?.rooms ?? []) as Array<{ id: string; studentIds: string[]; [k: string]: unknown }>);
-    const updatedRooms = currentRooms.map((room) => {
-      const proposed = update.proposedRooms?.find((r) => r.roomId === room.id);
-      return proposed ? { ...room, studentIds: proposed.studentIds } : room;
-    });
-    await saveAppendix(tripId, "rooms", { ...(raw ?? {}), rooms: updatedRooms });
-    await resolvePendingUpdate(tripId, update.id, "approved");
+  function classStudentIds(className: string) {
+    return new Set(students.filter((s) => s.class === className).map((s) => s.id));
   }
 
   async function approve(update: PendingUpdate) {
     if (update.type === "room-assignment") {
       setResolving((r) => ({ ...r, [update.id]: true }));
-      try { await approveRoomAssignment(update); }
+      try { await approveRoomProposal(tripId, update, classStudentIds(update.studentClass)); }
       finally { setResolving((r) => ({ ...r, [update.id]: false })); }
       return;
     }
@@ -158,6 +246,7 @@ export function PendingUpdatesClient() {
         {updates.length > 1 && (
           <button
             onClick={approveAll}
+            disabled={roomUpdates.length > 0 && !roomsReady}
             className="px-4 py-2 text-sm bg-primary text-primary-foreground rounded-[var(--radius-sm)] hover:bg-primary/90 transition-colors"
           >
             אשר הכל ({updates.length})
@@ -183,7 +272,9 @@ export function PendingUpdatesClient() {
                 <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-muted/30">
                   <div>
                     <span className="font-medium text-foreground">שיבוץ חדרים — כיתה {update.studentClass}</span>
-                    <span className="mr-2 text-xs text-muted-foreground">{update.proposedRooms?.length ?? 0} חדרים</span>
+                    <span className="mr-2 text-xs text-muted-foreground">
+                      {update.submittedAt?.toDate().toLocaleString("he-IL", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}
+                    </span>
                   </div>
                   <div className="flex gap-2">
                     <button
@@ -195,39 +286,19 @@ export function PendingUpdatesClient() {
                     </button>
                     <button
                       onClick={() => approve(update)}
-                      disabled={busy}
+                      disabled={busy || !roomsReady}
                       className="text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded-[var(--radius-sm)] hover:bg-primary/90 transition-colors disabled:opacity-40"
                     >
                       {busy ? "מעדכן..." : "אשר ועדכן"}
                     </button>
                   </div>
                 </div>
-                <div className="px-4 py-3 space-y-2">
-                  {(update.proposedRooms ?? []).map((room) => {
-                    const roomStudents = room.studentIds
-                      .map((id) => studentById[id])
-                      .filter(Boolean);
-                    return (
-                      <div key={room.roomId} className="flex items-start gap-3 text-sm">
-                        <span className="text-xs text-muted-foreground whitespace-nowrap pt-0.5 w-24">
-                          חדר (מזהה {room.roomId.slice(-4)})
-                        </span>
-                        <div className="flex flex-wrap gap-1">
-                          {roomStudents.length === 0
-                            ? <span className="text-xs text-muted-foreground/50 italic">ריק</span>
-                            : roomStudents.map((s) => (
-                              <span key={s!.id} className={`text-xs rounded-full px-2 py-0.5 border ${
-                                s!.gender === "female" ? "bg-pink-50 border-pink-200 text-pink-800" : "bg-blue-50 border-blue-200 text-blue-800"
-                              }`}>
-                                {s!.lastName} {s!.firstName}
-                              </span>
-                            ))
-                          }
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <RoomProposalDiff
+                  update={update}
+                  rooms={rooms}
+                  studentById={studentById}
+                  classIds={classStudentIds(update.studentClass)}
+                />
               </div>
             );
           })}

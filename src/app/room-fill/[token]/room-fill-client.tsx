@@ -2,16 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { getRoomFillToken } from "@/lib/firestore/room-fill-tokens";
-import { getStudents } from "@/lib/firestore/students";
 import { submitPendingUpdate } from "@/lib/firestore/pending-updates";
 import { StudentAssignSheet } from "@/components/rooms/student-assign-sheet";
-import type { RoomFillToken } from "@/lib/firestore/room-fill-tokens";
-import type { Student } from "@/lib/types";
+import type { RoomFillData, RoomStudent } from "@/lib/rooms";
 
 // ─── Shell ────────────────────────────────────────────────────────────────────
 
-function Shell({ tokenDoc, children }: { tokenDoc: RoomFillToken | null; children: React.ReactNode }) {
+function Shell({ tokenDoc, children }: { tokenDoc: RoomFillData | null; children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-[#f6faf8] px-4 py-8" dir="rtl">
       <div className="max-w-2xl mx-auto space-y-5">
@@ -31,22 +28,23 @@ function Shell({ tokenDoc, children }: { tokenDoc: RoomFillToken | null; childre
 
 // ─── Main component ────────────────────────────────────────────────────────────
 
-type State = "loading" | "ready" | "invalid" | "expired" | "submitting" | "done";
+type State = "loading" | "ready" | "invalid" | "expired" | "error" | "submitting" | "done";
 
 export function RoomFillClient() {
   const { token } = useParams<{ token: string }>();
 
-  const [tokenDoc, setTokenDoc]     = useState<RoomFillToken | null>(null);
-  const [students, setStudents]     = useState<Student[]>([]);
+  const [tokenDoc, setTokenDoc]     = useState<RoomFillData | null>(null);
   const [state, setState]           = useState<State>("loading");
   const [submitError, setSubmitError] = useState("");
 
   // roomId → studentId[]
   const [assignments, setAssignments] = useState<Record<string, string[]>>({});
+  // roomId → note text
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [draggingId, setDraggingId]   = useState<string | null>(null);
   const [dragOverRoom, setDragOverRoom] = useState<string | null>(null);
   const [selectedStudentForSheet, setSelectedStudentForSheet] = useState<{
-    student: Student;
+    student: RoomStudent;
     currentRoomId: string | null;
   } | null>(null);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
@@ -56,27 +54,18 @@ export function RoomFillClient() {
   useEffect(() => {
     async function load() {
       try {
-        const doc = await getRoomFillToken(token);
-        if (!doc) { setState("invalid"); return; }
-        if (doc.expiresAt?.toDate() < new Date()) { setState("expired"); return; }
-        setTokenDoc(doc);
-
-        const studs = await getStudents(doc.tripId);
-        const classStudents = studs
-          .filter((s) => s.class === doc.class && s.isGoing)
-          .sort((a, b) => a.lastName.localeCompare(b.lastName, "he"));
-        setStudents(classStudents);
-
-        const init: Record<string, string[]> = {};
-        for (const room of doc.rooms) {
-          init[room.id] = [];
-        }
-        setAssignments(init);
-
+        const res = await fetch(`/api/room-fill/${encodeURIComponent(token)}`, { cache: "no-store" });
+        if (res.status === 404) { setState("invalid"); return; }
+        if (res.status === 410) { setState("expired"); return; }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as RoomFillData;
+        setTokenDoc(data);
+        setAssignments(Object.fromEntries(data.rooms.map((r) => [r.id, r.studentIds])));
+        setNotes(Object.fromEntries(data.rooms.map((r) => [r.id, r.notes ?? ""])));
         setState("ready");
       } catch (e) {
         console.error("room-fill load error:", e);
-        setState("invalid");
+        setState("error");
       }
     }
     load();
@@ -84,9 +73,27 @@ export function RoomFillClient() {
 
   // ── Derived ──────────────────────────────────────────────────────────────────
 
+  const students     = tokenDoc?.students ?? [];
   const assignedIds  = new Set(Object.values(assignments).flat());
   const unassigned   = students.filter((s) => !assignedIds.has(s.id));
   const studentById  = Object.fromEntries(students.map((s) => [s.id, s]));
+
+  // Only what differs from the loaded state is submitted, so approving never
+  // reverts changes the organizer made to other students in the meantime.
+  const originalRoomOf = new Map(
+    (tokenDoc?.rooms ?? []).flatMap((r) => r.studentIds.map((id) => [id, r.id] as const))
+  );
+  const changedRooms = (tokenDoc?.rooms ?? []).flatMap((r) => {
+    const movedIn     = (assignments[r.id] ?? []).filter((id) => originalRoomOf.get(id) !== r.id);
+    const note        = (notes[r.id] ?? "").trim();
+    const noteChanged = note !== (r.notes ?? "").trim();
+    if (movedIn.length === 0 && !noteChanged) return [];
+    return [{ roomId: r.id, studentIds: movedIn, ...(noteChanged ? { notes: note } : {}) }];
+  });
+  const removedIds  = [...originalRoomOf.keys()].filter((id) => !assignedIds.has(id));
+  const movedCount  = changedRooms.reduce((n, r) => n + r.studentIds.length, 0) + removedIds.length;
+  const notesCount  = changedRooms.filter((r) => "notes" in r).length;
+  const changeCount = movedCount + notesCount;
 
   // ── Actions ───────────────────────────────────────────────────────────────────
 
@@ -109,7 +116,7 @@ export function RoomFillClient() {
   }
 
   async function handleSubmit() {
-    if (!tokenDoc) return;
+    if (!tokenDoc || changeCount === 0) return;
     setState("submitting");
     setSubmitError("");
     try {
@@ -118,10 +125,8 @@ export function RoomFillClient() {
         tripId: tokenDoc.tripId,
         token,
         studentClass: tokenDoc.class,
-        proposedRooms: Object.entries(assignments).map(([roomId, studentIds]) => ({
-          roomId,
-          studentIds,
-        })),
+        proposedRooms: changedRooms,
+        proposedUnassignedIds: removedIds,
       });
       setState("done");
     } catch {
@@ -148,6 +153,22 @@ export function RoomFillClient() {
     </Shell>
   );
 
+  if (state === "error") return (
+    <Shell tokenDoc={null}>
+      <div className="bg-white rounded-xl border border-border p-8 text-center space-y-3">
+        <div className="text-2xl">⚠️</div>
+        <p className="font-medium">לא הצלחנו לטעון את השיבוץ</p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="text-sm px-4 py-2 border border-border rounded-lg hover:bg-muted transition-colors"
+        >
+          נסה/י שוב
+        </button>
+      </div>
+    </Shell>
+  );
+
   if (state === "expired") return (
     <Shell tokenDoc={null}>
       <div className="bg-white rounded-xl border border-border p-8 text-center space-y-2">
@@ -162,14 +183,13 @@ export function RoomFillClient() {
     <Shell tokenDoc={tokenDoc}>
       <div className="bg-white rounded-xl border border-green-200 p-8 text-center space-y-3">
         <div className="text-4xl">✅</div>
-        <p className="text-lg font-bold text-green-700">השיבוץ נשלח לאישור</p>
-        <p className="text-sm text-muted-foreground">אחראי/ת הטיול יאשר/תאשר את השיבוץ.</p>
+        <p className="text-lg font-bold text-green-700">השינויים נשלחו לאישור</p>
+        <p className="text-sm text-muted-foreground">אחראי/ת הטיול יאשר/תאשר את השינויים.</p>
       </div>
     </Shell>
   );
 
   const rooms = tokenDoc!.rooms;
-  const totalAssigned = assignedIds.size;
 
   return (
     <Shell tokenDoc={tokenDoc}>
@@ -179,11 +199,17 @@ export function RoomFillClient() {
         <div>
           <p className="font-bold text-amber-800 text-sm">חשוב — אל תשכחי ללחוץ על כפתור השליחה!</p>
           <p className="text-amber-700 text-sm mt-0.5">
-            לאחר שיבוץ התלמידים, גלול/י למטה וללחוץ על{" "}
-            <span className="font-bold">״שלח שיבוץ לאישור״</span>.
+            זהו השיבוץ הנוכחי של הכיתה. לאחר עריכה, גלול/י למטה וללחוץ על{" "}
+            <span className="font-bold">״שלח שינויים לאישור״</span>.
           </p>
         </div>
       </div>
+
+      {tokenDoc!.hasPending && (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-sm text-blue-800">
+          כבר נשלחו שינויים מהקישור הזה והם ממתינים לאישור, ולכן הם עדיין לא מופיעים כאן. אין צורך לשלוח אותם שוב.
+        </div>
+      )}
 
       {/* Unassigned students */}
       {unassigned.length > 0 && (
@@ -327,7 +353,8 @@ export function RoomFillClient() {
         {rooms.map((room, idx) => {
           const studs      = (assignments[room.id] ?? []).map((id) => studentById[id]).filter(Boolean);
           const isGirl     = room.gender === "female";
-          const overCap    = room.capacity !== undefined && studs.length > room.capacity;
+          const overCap    = room.capacity !== undefined && studs.length + room.others.length > room.capacity;
+          const occupancy  = studs.length + room.others.length;
           const chipBg     = isGirl ? "bg-pink-50 border-pink-200 text-pink-800" : "bg-blue-50 border-blue-200 text-blue-800";
           const isOver     = dragOverRoom === room.id;
 
@@ -350,7 +377,7 @@ export function RoomFillClient() {
                   </span>
                 )}
                 <span className={`mr-auto text-xs ${overCap ? "text-amber-600 font-medium" : "text-muted-foreground"}`}>
-                  {studs.length}{room.capacity !== undefined ? `/${room.capacity}` : ""} תלמידים
+                  {occupancy}{room.capacity !== undefined ? `/${room.capacity}` : ""} תלמידים
                 </span>
               </div>
 
@@ -370,10 +397,10 @@ export function RoomFillClient() {
                   assignStudent(studentId, room.id);
                 }}
               >
-                {studs.length === 0 && !isOver && (
+                {occupancy === 0 && !isOver && (
                   <span className="text-xs text-muted-foreground/40 italic">גרור תלמיד/ה לכאן</span>
                 )}
-                {isOver && studs.length === 0 && (
+                {isOver && occupancy === 0 && (
                   <span className="text-xs text-primary/50">שחרר כאן</span>
                 )}
                   <div className="flex flex-wrap gap-1.5">
@@ -407,14 +434,28 @@ export function RoomFillClient() {
                       </button>
                     </span>
                   ))}
+                  {room.others.map((o, i) => (
+                    <span
+                      key={`other-${i}`}
+                      title="תלמיד/ה מכיתה אחרת — לא ניתן לעריכה"
+                      className="inline-flex items-center gap-1 text-xs rounded-full px-2.5 py-0.5 border border-border bg-muted text-muted-foreground"
+                    >
+                      🔒 {o.name} <span className="opacity-70 text-[10px]">({o.class})</span>
+                    </span>
+                  ))}
                 </div>
               </div>
 
-              {room.notes && (
-                <div className="px-4 py-1.5 bg-muted/20 border-t border-border/40 text-[11px] text-muted-foreground flex items-center gap-1.5">
-                  <span>📝 {room.notes}</span>
-                </div>
-              )}
+              <div className="px-4 py-2 border-t border-border/40">
+                <input
+                  type="text"
+                  value={notes[room.id] ?? ""}
+                  onChange={(e) => setNotes((prev) => ({ ...prev, [room.id]: e.target.value }))}
+                  placeholder="📝 הערה לחדר..."
+                  aria-label="הערה לחדר"
+                  className="w-full text-base sm:text-xs bg-transparent focus:outline-none placeholder:text-muted-foreground/50"
+                />
+              </div>
             </div>
           );
         })}
@@ -431,14 +472,14 @@ export function RoomFillClient() {
       {/* Submit button */}
       <button
         onClick={handleSubmit}
-        disabled={state === "submitting" || rooms.length === 0}
+        disabled={state === "submitting" || changeCount === 0}
         className="w-full py-3.5 text-sm font-medium bg-[#1b4332] text-white rounded-xl hover:bg-[#1b4332]/90 transition-colors disabled:opacity-50"
       >
         {state === "submitting"
           ? "שולח..."
-          : totalAssigned > 0
-            ? `שלח שיבוץ לאישור (${totalAssigned} תלמידים)`
-            : "שלח שיבוץ לאישור"}
+          : changeCount > 0
+            ? `שלח שינויים לאישור (${changeCount})`
+            : "לא בוצעו שינויים"}
       </button>
 
       {/* Student Assign Sheet */}
@@ -463,9 +504,9 @@ export function RoomFillClient() {
             number: r.number || `${idx + 1}`,
             capacity: r.capacity,
             gender: r.gender,
-            studentNames: studs.map((s) => `${s.firstName} ${s.lastName}`),
-            currentCount: studs.length,
-            notes: r.notes,
+            studentNames: [...studs.map((s) => `${s.firstName} ${s.lastName}`), ...r.others.map((o) => o.name)],
+            currentCount: studs.length + r.others.length,
+            notes: notes[r.id],
           };
         })}
         onAssignToRoom={(ids, targetRoomId) => {

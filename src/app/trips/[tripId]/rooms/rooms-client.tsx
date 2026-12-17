@@ -12,22 +12,13 @@ import { StudentAssignSheet } from "@/components/rooms/student-assign-sheet";
 import { HostelMessageDialog } from "@/components/rooms/hostel-message-dialog";
 import { createRoomFillToken, listRoomFillTokensForTrip } from "@/lib/firestore/room-fill-tokens";
 import type { RoomFillToken } from "@/lib/firestore/room-fill-tokens";
+import { roomsForClass, type Room } from "@/lib/rooms";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type RoomSpec   = { count: number; size: number };
 type StaffRoom  = { id: string; number: string; capacity: number };
 type StaffGroup = { id: string; label: string; rooms: StaffRoom[] };
-
-type Room = {
-  id: string;
-  number: string;
-  gender: "male" | "female";
-  studentIds: string[];
-  capacity?: number;   // set when created from hostel spec
-  classLabel?: string; // set when auto-allocated by class (before students are assigned)
-  notes?: string;      // Note for the room
-};
 
 // Dialog uses specs (count × size) rather than expanded rooms
 type DlgStaffGroup = { id: string; label: string; specs: RoomSpec[] };
@@ -794,22 +785,7 @@ export function RoomsClient() {
     setGeneratingClass(className);
     setShareError(null);
     try {
-      // Include rooms tagged with classLabel OR rooms that have students from this class
-      const classRooms = rooms
-        .filter((r) =>
-          r.classLabel === className ||
-          r.studentIds.some((id) => studentById[id]?.class === className)
-        )
-        .map((r) => ({
-          id: r.id,
-          number: r.number,
-          capacity: r.capacity,
-          gender: r.gender,
-          notes: r.notes,
-        }));
-      await createRoomFillToken(
-        tripId, className, trip?.name ?? "", trip?.schoolName ?? "", classRooms
-      );
+      await createRoomFillToken(tripId, className, trip?.name ?? "", trip?.schoolName ?? "");
       const updated = await listRoomFillTokensForTrip(tripId);
       setRoomTokens(updated);
     } catch (e) {
@@ -828,7 +804,7 @@ export function RoomsClient() {
 
   function shareRoomWhatsApp(token: string, className: string) {
     const url = `${window.location.origin}/room-fill/${token}`;
-    const msg = `*תיק טיול — שיבוץ תלמידים לחדרים*\nשלום, אנא שבצי את תלמידי כיתה ${className} לחדרים עבור טיול "${trip?.name ?? ""}".\nלחץ/י על הקישור:\n${url}`;
+    const msg = `*תיק טיול — שיבוץ תלמידים לחדרים*\nשלום, בקישור ניתן לראות ולעדכן את שיבוץ תלמידי כיתה ${className} לחדרים בטיול "${trip?.name ?? ""}".\nלחץ/י על הקישור:\n${url}`;
     window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank");
   }
 
@@ -1173,7 +1149,7 @@ export function RoomsClient() {
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
               </svg>
-              שתף לשיבוץ
+              שלח למחנכים
             </button>
           )}
         </div>
@@ -1781,19 +1757,18 @@ export function RoomsClient() {
           <div className="fixed inset-0 bg-black/40" onClick={() => setShareOpen(false)} />
           <div className="relative bg-white rounded-[var(--radius)] shadow-xl w-full max-w-md p-6 space-y-4" dir="rtl">
             <div>
-              <h2 className="text-base font-semibold">שתף קישור שיבוץ לכיתה</h2>
+              <h2 className="text-base font-semibold">קישור למחנכים — שיבוץ לחדרים</h2>
               <p className="text-sm text-muted-foreground mt-1">
-                שלח/י לכל מחנך/ת קישור — הם יוכלו לשבץ את תלמידיהם לחדרים שהוגדרו לכיתתם.
-                השיבוץ יועבר אליך לאישור לפני עדכון המערכת.
+                שלח/י לכל מחנך/ת קישור — הם יראו את השיבוץ הנוכחי של כיתתם ויוכלו לערוך אותו ולהוסיף הערות לחדרים.
+                השינויים יועברו אליך לאישור לפני עדכון המערכת.
               </p>
             </div>
             <div className="space-y-2 max-h-72 overflow-y-auto">
               {allClasses.map((className) => {
                 const existing      = roomTokens.find((t) => t.class === className);
                 const isGenerating  = generatingClass === className;
-                const classRoomCount = rooms.filter((r) =>
-                  r.classLabel === className ||
-                  r.studentIds.some((id) => studentById[id]?.class === className)
+                const classRoomCount = roomsForClass(
+                  rooms, className, new Set(going.filter((s) => s.class === className).map((s) => s.id))
                 ).length;
                 const url = existing ? `${window.location.origin}/room-fill/${existing.token}` : null;
                 return (

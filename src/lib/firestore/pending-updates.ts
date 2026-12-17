@@ -4,6 +4,7 @@ import {
   setDoc,
   updateDoc,
   onSnapshot,
+  runTransaction,
   query,
   where,
   serverTimestamp,
@@ -11,6 +12,7 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { PendingUpdate } from "@/lib/types";
+import { applyRoomProposal, type Room } from "@/lib/rooms";
 
 function col(tripId: string) {
   return collection(db, "trips", tripId, "pendingUpdates");
@@ -38,13 +40,36 @@ export async function resolvePendingUpdate(
   await updateDoc(doc(col(tripId), updateId), { status: resolution });
 }
 
-/** Live subscription to all pending updates for a trip. */
+/** Merge a teacher's room proposal into the live rooms and mark it approved, atomically. */
+export async function approveRoomProposal(
+  tripId: string,
+  update: PendingUpdate,
+  classStudentIds: Set<string>
+): Promise<void> {
+  const roomsRef  = doc(db, "trips", tripId, "appendices", "rooms");
+  const updateRef = doc(col(tripId), update.id);
+  await runTransaction(db, async (tx) => {
+    const updateSnap = await tx.get(updateRef);
+    const roomsSnap  = await tx.get(roomsRef);
+    if (updateSnap.data()?.status !== "pending") return; // already handled elsewhere
+    const current = (roomsSnap.data()?.rooms ?? []) as Room[];
+    const { rooms } = applyRoomProposal(current, update, classStudentIds);
+    tx.set(roomsRef, { rooms, savedAt: serverTimestamp() }, { merge: true });
+    tx.update(updateRef, { status: "approved" });
+  });
+}
+
+/** Live subscription to all pending updates for a trip, oldest first. */
 export function subscribeToPendingUpdates(
   tripId: string,
   callback: (updates: PendingUpdate[]) => void
 ): Unsubscribe {
   return onSnapshot(
     query(col(tripId), where("status", "==", "pending")),
-    (snap) => callback(snap.docs.map((d) => ({ id: d.id, ...d.data() } as PendingUpdate)))
+    (snap) => callback(
+      snap.docs
+        .map((d) => ({ id: d.id, ...d.data() } as PendingUpdate))
+        .sort((a, b) => (a.submittedAt?.toMillis() ?? 0) - (b.submittedAt?.toMillis() ?? 0))
+    )
   );
 }

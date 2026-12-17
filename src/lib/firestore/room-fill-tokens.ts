@@ -1,7 +1,6 @@
 import {
   collection,
   doc,
-  getDoc,
   setDoc,
   getDocs,
   query,
@@ -11,21 +10,12 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 
-export type RoomForToken = {
-  id: string;
-  number: string;
-  capacity?: number;
-  gender: "male" | "female";
-  notes?: string;
-};
-
 export type RoomFillToken = {
   token: string;
   tripId: string;
   class: string;
   tripName: string;
   schoolName: string;
-  rooms: RoomForToken[];
   createdAt: Timestamp;
   expiresAt: Timestamp;
 };
@@ -36,8 +26,7 @@ export async function createRoomFillToken(
   tripId: string,
   className: string,
   tripName: string,
-  schoolName: string,
-  rooms: RoomForToken[]
+  schoolName: string
 ): Promise<string> {
   const token = crypto.randomUUID();
   const expiry = new Date();
@@ -48,19 +37,16 @@ export async function createRoomFillToken(
     class: className,
     tripName,
     schoolName,
-    rooms,
     createdAt: serverTimestamp(),
     expiresAt: Timestamp.fromDate(expiry),
   });
   return token;
 }
 
-export async function getRoomFillToken(token: string): Promise<RoomFillToken | null> {
-  const snap = await getDoc(doc(col, token));
-  return snap.exists() ? ({ token: snap.id, ...snap.data() } as RoomFillToken) : null;
-}
-
+/** Newest first, so a regenerated link replaces the previous one in the UI. */
 export async function listRoomFillTokensForTrip(tripId: string): Promise<RoomFillToken[]> {
   const snap = await getDocs(query(col, where("tripId", "==", tripId)));
-  return snap.docs.map((d) => ({ token: d.id, ...d.data() } as RoomFillToken));
+  return snap.docs
+    .map((d) => ({ token: d.id, ...d.data() } as RoomFillToken))
+    .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
 }

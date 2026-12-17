@@ -96,7 +96,9 @@ export type PendingUpdate = {
   proposedMedicalNotes?: string;
   proposedNotes?: string;
   // room-assignment-specific
-  proposedRooms?: Array<{ roomId: string; studentIds: string[] }>;
+  // Only what the teacher changed: students moved into each room, and edited notes.
+  proposedRooms?: Array<{ roomId: string; studentIds: string[]; notes?: string }>;
+  proposedUnassignedIds?: string[];     // students taken out of their room
   submittedAt: Timestamp;
   status: "pending" | "approved" | "rejected";
 };

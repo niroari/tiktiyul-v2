@@ -42,7 +42,10 @@ export async function getClassToken(token: string): Promise<ClassToken | null> {
   return snap.exists() ? (snap.data() as ClassToken) : null;
 }
 
+/** Newest first, so a regenerated link replaces the previous one in the UI. */
 export async function listClassTokensForTrip(tripId: string): Promise<ClassToken[]> {
   const snap = await getDocs(query(col, where("tripId", "==", tripId)));
-  return snap.docs.map((d) => d.data() as ClassToken);
+  return snap.docs
+    .map((d) => d.data() as ClassToken)
+    .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
 }
