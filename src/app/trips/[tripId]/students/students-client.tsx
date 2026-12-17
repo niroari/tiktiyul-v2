@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useStudents } from "@/hooks/use-students";
 import { useTrip } from "@/hooks/use-trip";
 import { addStudent, updateStudent, deleteStudent, deleteAllStudents } from "@/lib/firestore/students";
+import { MessageTemplateEditor, fillTemplate, openWhatsApp, useMessageTemplate } from "@/components/message-editor";
 import { createClassToken, listClassTokensForTrip } from "@/lib/firestore/class-tokens";
 import { ExcelImport } from "@/components/excel-import";
 import { Student, Gender, ClassToken } from "@/lib/types";
@@ -59,6 +60,11 @@ const EMPTY_FORM: StudentFormData = {
   dietaryFlags: EMPTY_DIETARY,
 };
 
+const DEFAULT_MESSAGE = `*תיק טיול — עדכון פרטי תלמידים*
+שלום, אנא עדכני את פרטי תלמידי כיתה {כיתה} לטיול "{טיול}".
+לחץ/י על הקישור:
+{קישור}`;
+
 export function StudentsClient() {
   const { tripId } = useParams<{ tripId: string }>();
   const { students, loading } = useStudents(tripId);
@@ -74,6 +80,7 @@ export function StudentsClient() {
   const [clearing, setClearing] = useState(false);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [tokens, setTokens] = useState<ClassToken[]>([]);
+  const message = useMessageTemplate(tripId, "class-edit", DEFAULT_MESSAGE);
   const [generatingClass, setGeneratingClass] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
   const [expandedMedical, setExpandedMedical] = useState<Set<string>>(new Set());
@@ -224,10 +231,12 @@ export function StudentsClient() {
     setTimeout(() => setCopiedToken(null), 2000);
   }
 
+  function messageValues(token: string, className: string) {
+    return { כיתה: className, טיול: trip?.name ?? "", קישור: `${window.location.origin}/class-edit/${token}` };
+  }
+
   function shareWhatsApp(token: string, className: string) {
-    const url = `${window.location.origin}/class-edit/${token}`;
-    const msg = `*תיק טיול — עדכון פרטי תלמידים*\nשלום, אנא עדכני את פרטי תלמידי כיתה ${className} לטיול "${trip?.name ?? ""}".\nלחץ/י על הקישור:\n${url}`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank");
+    openWhatsApp(fillTemplate(message.template, messageValues(token, className)));
   }
 
   async function handleClearAll() {
@@ -559,13 +568,20 @@ export function StudentsClient() {
 
       {/* Share for teacher update dialog */}
       <Dialog open={shareDialogOpen} onOpenChange={setShareDialogOpen}>
-        <DialogContent className="sm:max-w-md" dir="rtl">
+        <DialogContent className="sm:max-w-md max-h-[92vh] overflow-y-auto" dir="rtl">
           <DialogHeader>
             <DialogTitle>שתף קישור עדכון לכיתה</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
             שלח/י לכל מחנך/ת קישור ייחודי — היא תוכל לעדכן יציאה, תזונה והערות רפואיות. השינויים יועברו אליך לאישור לפני עדכון המערכת.
           </p>
+          {tokens.length > 0 && (
+            <MessageTemplateEditor
+              message={message}
+              values={messageValues(tokens[0].token, tokens[0].class)}
+              description="עריכה אחת לכל הכיתות."
+            />
+          )}
           <div className="space-y-2 max-h-72 overflow-y-auto">
             {classes.map((className) => {
               const existing = tokens.find((t) => t.class === className);

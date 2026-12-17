@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo } from "react";
 import type { Student, StaffMember, Trip } from "@/lib/types";
+import { MessageDraftField, openWhatsApp, type MessageDrafts } from "@/components/message-editor";
 
 // ─── Staff Classification Helper ──────────────────────────────────────────────
 
@@ -118,6 +119,7 @@ export function HostelMessageDialog({
   const [hostelName, setHostelName] = useState(trip?.accommodation || "");
   const [customNotes, setCustomNotes] = useState("");
   const [activeTab, setActiveTab] = useState<"whatsapp" | "email">("whatsapp");
+  const [drafts, setDrafts] = useState<MessageDrafts>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Sync initial values when dialog opens or trip/students/staff change
@@ -149,6 +151,7 @@ export function HostelMessageDialog({
     setCounts(initialCounts);
     setHostelName(trip?.accommodation || "");
     setCustomNotes("");
+    setDrafts({});
   }
 
   const totalStudents = counts.femaleStudents + counts.maleStudents;
@@ -239,14 +242,10 @@ ${customNotes.trim() ? `\nהערות ודגשים מיוחדים:\n${customNotes
     }
   }
 
-  function openWhatsApp() {
-    window.open(`https://wa.me/?text=${encodeURIComponent(whatsappText)}`, "_blank");
-  }
-
   function openEmail() {
     window.location.href = `mailto:?subject=${encodeURIComponent(
       emailSubject
-    )}&body=${encodeURIComponent(emailBody)}`;
+    )}&body=${encodeURIComponent(drafts.email?.text ?? emailBody)}`;
   }
 
   const countCategories: {
@@ -523,14 +522,14 @@ ${customNotes.trim() ? `\nהערות ודגשים מיוחדים:\n${customNotes
                   <>
                     <button
                       type="button"
-                      onClick={() => copyText(whatsappText, "wa")}
+                      onClick={() => copyText(drafts.whatsapp?.text ?? whatsappText, "wa")}
                       className="text-xs px-2.5 py-1 border border-border bg-white rounded-[var(--radius-sm)] hover:bg-muted text-foreground transition-colors"
                     >
                       {copiedKey === "wa" ? "✓ הועתק!" : "העתק הודעה"}
                     </button>
                     <button
                       type="button"
-                      onClick={openWhatsApp}
+                      onClick={() => openWhatsApp(drafts.whatsapp?.text ?? whatsappText)}
                       className="text-xs px-2.5 py-1 bg-emerald-600 text-white rounded-[var(--radius-sm)] hover:bg-emerald-700 transition-colors flex items-center gap-1 font-medium"
                     >
                       פתח בוואטסאפ
@@ -540,7 +539,7 @@ ${customNotes.trim() ? `\nהערות ודגשים מיוחדים:\n${customNotes
                   <>
                     <button
                       type="button"
-                      onClick={() => copyText(emailBody, "emailBody")}
+                      onClick={() => copyText(drafts.email?.text ?? emailBody, "emailBody")}
                       className="text-xs px-2.5 py-1 border border-border bg-white rounded-[var(--radius-sm)] hover:bg-muted text-foreground transition-colors"
                     >
                       {copiedKey === "emailBody" ? "✓ תוכן הועתק!" : "העתק תוכן מייל"}
@@ -559,9 +558,13 @@ ${customNotes.trim() ? `\nהערות ודגשים מיוחדים:\n${customNotes
 
             {/* Preview Box */}
             {activeTab === "whatsapp" ? (
-              <div className="bg-[#eef8f3] border border-emerald-200/70 rounded-[var(--radius-sm)] p-3 text-xs leading-relaxed font-sans whitespace-pre-wrap text-emerald-950 max-h-48 overflow-y-auto selection:bg-emerald-200">
-                {whatsappText}
-              </div>
+              <MessageDraftField
+                id="whatsapp"
+                generated={whatsappText}
+                drafts={drafts}
+                onChange={setDrafts}
+                className="bg-[#eef8f3] text-emerald-950"
+              />
             ) : (
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-xs bg-muted/50 border border-border rounded-[var(--radius-sm)] px-2.5 py-1.5">
@@ -575,9 +578,13 @@ ${customNotes.trim() ? `\nהערות ודגשים מיוחדים:\n${customNotes
                     {copiedKey === "subj" ? "✓ הועתק" : "העתק נושא"}
                   </button>
                 </div>
-                <div className="bg-slate-50 border border-border rounded-[var(--radius-sm)] p-3 text-xs leading-relaxed font-sans whitespace-pre-wrap text-slate-800 max-h-48 overflow-y-auto">
-                  {emailBody}
-                </div>
+                <MessageDraftField
+                  id="email"
+                  generated={emailBody}
+                  drafts={drafts}
+                  onChange={setDrafts}
+                  className="bg-slate-50 text-slate-800"
+                />
               </div>
             )}
           </div>

@@ -8,6 +8,12 @@ import {
   subscribeToSignature,
   type SignatureDoc,
 } from "@/lib/firestore/signatures";
+import { MessageTemplateEditor, fillTemplate, openWhatsApp, useMessageTemplate } from "@/components/message-editor";
+
+const DEFAULT_MESSAGE = `*תיק טיול — חתימה על מסמך*
+שלום, אבקש חתימתך בתור {תפקיד} על טיול "{טיול}".
+לחץ/י על הקישור לצפייה במסמך ולחתימה:
+{קישור}`;
 
 type Props = {
   tripId:          string;
@@ -54,6 +60,10 @@ body { font-family: 'David', Arial, sans-serif; direction: rtl; background: #fff
   const [refreshing, setRefreshing] = useState(false);
   const [shareUrl, setShareUrl]   = useState("");
   const [copied, setCopied]       = useState(false);
+  // Parents and school staff get separate wording; for parents, leaderName is the parent's own name.
+  const isParent = role.startsWith("volunteer_");
+  const [editingMessage, setEditingMessage] = useState(false);
+  const message = useMessageTemplate(tripId, isParent ? "signature-parents" : "signature-staff", DEFAULT_MESSAGE);
 
   // Subscribe to live updates once the request exists
   const unsubRef = useRef<(() => void) | null>(null);
@@ -106,9 +116,15 @@ body { font-family: 'David', Arial, sans-serif; direction: rtl; background: #fff
     setTimeout(() => setCopied(false), 2000);
   }
 
+  const messageValues: Record<string, string> = {
+    ...(isParent ? { שם: leaderName } : {}),
+    תפקיד: roleName,
+    טיול: tripName,
+    קישור: shareUrl,
+  };
+
   function shareWhatsApp() {
-    const msg = `*תיק טיול — חתימה על מסמך*\nשלום, אבקש חתימתך בתור ${roleName} על טיול "${tripName}".\nלחץ/י על הקישור לצפייה במסמך ולחתימה:\n${shareUrl}`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank");
+    openWhatsApp(fillTemplate(message.template, messageValues));
   }
 
   if (!loaded) return null;
@@ -193,6 +209,14 @@ body { font-family: 'David', Arial, sans-serif; direction: rtl; background: #fff
                 {copied ? "הועתק ✓" : "העתק"}
               </button>
             </div>
+            {editingMessage && (
+              <MessageTemplateEditor
+                message={message}
+                values={messageValues}
+                description={isParent ? "עריכה אחת לכל ההורים המלווים." : "עריכה אחת לכל בקשות החתימה מהצוות."}
+              />
+            )}
+            <div className="flex items-center gap-4">
             <button
               onClick={shareWhatsApp}
               className="flex items-center gap-1.5 text-xs text-green-700 hover:text-green-800 transition-colors"
@@ -202,6 +226,14 @@ body { font-family: 'David', Arial, sans-serif; direction: rtl; background: #fff
               </svg>
               שתף בוואטסאפ
             </button>
+            <button
+              type="button"
+              onClick={() => setEditingMessage((v) => !v)}
+              className="text-xs text-primary hover:text-primary/80 transition-colors"
+            >
+              {editingMessage ? "סגור עריכה" : "✎ ערוך הודעה"}
+            </button>
+            </div>
           </div>
         )}
       </div>

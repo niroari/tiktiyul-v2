@@ -15,6 +15,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { AppendixActions, printHTML, sharePDF, esc } from "@/components/appendix-actions";
+import { MessageDraftField, openWhatsApp, type MessageDrafts } from "@/components/message-editor";
 import type { Student } from "@/lib/types";
 import { SplitStudentsDialog } from "./split-students-dialog";
 
@@ -222,6 +223,7 @@ export function AppendixVavClient() {
   const [openBusRosters, setOpenBusRosters] = useState<Set<string>>(new Set());
   const [exportTarget, setExportTarget] = useState<{ dayId: string; cls: string; partIdx: number | "all" } | null>(null);
   const [exportIncludePhones, setExportIncludePhones] = useState(false);
+  const [exportDrafts, setExportDrafts] = useState<MessageDrafts>({});
   const [copiedPartKey, setCopiedPartKey] = useState<string | null>(null);
   const [topPdfLoading, setTopPdfLoading] = useState(false);
   const [busRosterPdfLoadingId, setBusRosterPdfLoadingId] = useState<string | null>(null);
@@ -776,10 +778,6 @@ export function AppendixVavClient() {
     } catch (err) {
       console.error("Failed to copy split list:", err);
     }
-  }
-
-  function openWhatsAppWithText(text: string) {
-    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank");
   }
 
   function getBusAssignedStudents(day: DayData, bus: Bus): Student[] {
@@ -2566,6 +2564,7 @@ export function AppendixVavClient() {
             ? buildAllPartsWhatsAppText(targetDay, cls, exportIncludePhones)
             : buildPartWhatsAppText(targetDay, cls, partIdx, exportIncludePhones);
         const modalCopyKey = `modal-${dayId}-${cls}-${partIdx}`;
+        const messageText = exportDrafts[modalCopyKey]?.text ?? formattedText;
 
         return (
           <Dialog open={!!exportTarget} onOpenChange={(open) => { if (!open) setExportTarget(null); }}>
@@ -2640,11 +2639,11 @@ export function AppendixVavClient() {
                 </div>
               ) : (
                 <div className="my-2">
-                  <textarea
-                    readOnly
-                    value={formattedText}
-                    rows={10}
-                    className="w-full text-xs leading-relaxed border border-border rounded-[var(--radius-sm)] p-3 bg-muted/30 text-foreground focus:outline-none resize-none font-sans"
+                  <MessageDraftField
+                    id={modalCopyKey}
+                    generated={formattedText}
+                    drafts={exportDrafts}
+                    onChange={setExportDrafts}
                   />
                 </div>
               )}
@@ -2659,14 +2658,14 @@ export function AppendixVavClient() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => copySplitText(formattedText, modalCopyKey)}
+                      onClick={() => copySplitText(messageText, modalCopyKey)}
                     >
                       {copiedPartKey === modalCopyKey ? "הועתק ללוח ✓" : "העתק רשימה"}
                     </Button>
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => openWhatsAppWithText(formattedText)}
+                      onClick={() => openWhatsApp(messageText)}
                       className="bg-emerald-600 text-white hover:bg-emerald-700"
                     >
                       <svg className="w-4 h-4 ml-1.5" viewBox="0 0 24 24" fill="currentColor">

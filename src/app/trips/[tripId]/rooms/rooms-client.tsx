@@ -10,6 +10,7 @@ import { AppendixActions, printHTML, sharePDF, esc } from "@/components/appendix
 import { Button } from "@/components/ui/button";
 import { StudentAssignSheet } from "@/components/rooms/student-assign-sheet";
 import { HostelMessageDialog } from "@/components/rooms/hostel-message-dialog";
+import { MessageTemplateEditor, fillTemplate, openWhatsApp, useMessageTemplate } from "@/components/message-editor";
 import { createRoomFillToken, listRoomFillTokensForTrip } from "@/lib/firestore/room-fill-tokens";
 import type { RoomFillToken } from "@/lib/firestore/room-fill-tokens";
 import { roomsForClass, type Room } from "@/lib/rooms";
@@ -512,6 +513,11 @@ function RoomCard({
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
+const DEFAULT_MESSAGE = `*תיק טיול — שיבוץ תלמידים לחדרים*
+שלום, בקישור ניתן לראות ולעדכן את שיבוץ תלמידי כיתה {כיתה} לחדרים בטיול "{טיול}".
+לחץ/י על הקישור:
+{קישור}`;
+
 export function RoomsClient() {
   const { tripId } = useParams<{ tripId: string }>();
   const { students } = useStudents(tripId);
@@ -540,6 +546,7 @@ export function RoomsClient() {
   const [addMenuOpen,    setAddMenuOpen]    = useState<"male" | "female" | null>(null);
   const [shareOpen,      setShareOpen]      = useState(false);
   const [roomTokens,     setRoomTokens]     = useState<RoomFillToken[]>([]);
+  const message = useMessageTemplate(tripId, "room-fill", DEFAULT_MESSAGE);
   const [generatingClass, setGeneratingClass] = useState<string | null>(null);
   const [copiedToken,    setCopiedToken]    = useState<string | null>(null);
   const [shareError,     setShareError]     = useState<string | null>(null);
@@ -802,10 +809,12 @@ export function RoomsClient() {
     setTimeout(() => setCopiedToken(null), 2000);
   }
 
+  function messageValues(token: string, className: string) {
+    return { כיתה: className, טיול: trip?.name ?? "", קישור: `${window.location.origin}/room-fill/${token}` };
+  }
+
   function shareRoomWhatsApp(token: string, className: string) {
-    const url = `${window.location.origin}/room-fill/${token}`;
-    const msg = `*תיק טיול — שיבוץ תלמידים לחדרים*\nשלום, בקישור ניתן לראות ולעדכן את שיבוץ תלמידי כיתה ${className} לחדרים בטיול "${trip?.name ?? ""}".\nלחץ/י על הקישור:\n${url}`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank");
+    openWhatsApp(fillTemplate(message.template, messageValues(token, className)));
   }
 
   function clearAll() {
@@ -1755,7 +1764,7 @@ export function RoomsClient() {
       {shareOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="fixed inset-0 bg-black/40" onClick={() => setShareOpen(false)} />
-          <div className="relative bg-white rounded-[var(--radius)] shadow-xl w-full max-w-md p-6 space-y-4" dir="rtl">
+          <div className="relative bg-white rounded-[var(--radius)] shadow-xl w-full max-w-md max-h-[92vh] overflow-y-auto p-6 space-y-4" dir="rtl">
             <div>
               <h2 className="text-base font-semibold">קישור למחנכים — שיבוץ לחדרים</h2>
               <p className="text-sm text-muted-foreground mt-1">
@@ -1763,6 +1772,13 @@ export function RoomsClient() {
                 השינויים יועברו אליך לאישור לפני עדכון המערכת.
               </p>
             </div>
+            {roomTokens.length > 0 && (
+              <MessageTemplateEditor
+                message={message}
+                values={messageValues(roomTokens[0].token, roomTokens[0].class)}
+                description="עריכה אחת לכל הכיתות."
+              />
+            )}
             <div className="space-y-2 max-h-72 overflow-y-auto">
               {allClasses.map((className) => {
                 const existing      = roomTokens.find((t) => t.class === className);
