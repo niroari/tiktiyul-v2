@@ -15,6 +15,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { WalkingGroupsCard } from "./walking-groups";
 
 const ROLE_SUGGESTIONS = [
   "מנהל טיול",
@@ -78,7 +79,8 @@ export function StaffClient() {
   );
 
   return (
-    <div className="max-w-2xl">
+    <div className="grid grid-cols-1 xl:grid-cols-2 gap-8 items-start max-w-2xl xl:max-w-none">
+      <section className="min-w-0">
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
@@ -159,6 +161,10 @@ export function StaffClient() {
           </ul>
         )}
       </div>
+
+      </section>
+
+      <WalkingGroupsCard tripId={tripId} staff={staff} staffLoading={loading} />
 
       {/* Add/Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>

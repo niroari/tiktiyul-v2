@@ -56,6 +56,13 @@ export type StaffMember = {
   gender?: Gender;
 };
 
+// ─── Walking groups (who walks with which class) ─────────────────────────────
+
+export type WalkingGroup = {
+  staffIds: string[];
+  parentIds: string[];
+};
+
 // ─── Parent ───────────────────────────────────────────────────────────────────
 
 export type Parent = {
