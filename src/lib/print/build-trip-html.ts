@@ -8,7 +8,7 @@ export function esc(s: unknown): string {
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-function safeSig(url: string | null | undefined): string | null {
+export function safeSig(url: string | null | undefined): string | null {
   if (!url) return null;
   if (!/^data:image\/(png|jpeg);base64,/.test(url)) return null;
   if (url.length > 300_000) return null;

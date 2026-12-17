@@ -53,7 +53,8 @@ body { font-family: 'David', Arial, sans-serif; direction: rtl; background: #fff
 </html>`);
     w.document.close();
     w.focus();
-    setTimeout(() => w.print(), 400);
+    // Print only once the stamp and signatures have loaded (a broken image must not block printing)
+    Promise.allSettled(Array.from(w.document.images, (img) => img.decode())).then(() => w.print());
   }
   const [loaded, setLoaded]       = useState(false);
   const [sending, setSending]     = useState(false);

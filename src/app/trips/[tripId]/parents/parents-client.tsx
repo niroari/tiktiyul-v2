@@ -7,8 +7,11 @@ import { useStudents } from "@/hooks/use-students";
 import { useTrip } from "@/hooks/use-trip";
 import { addParent, updateParent, deleteParent } from "@/lib/firestore/parents";
 import { saveAppendix, subscribeToAppendix } from "@/lib/firestore/appendix";
-import { Parent, Trip } from "@/lib/types";
+import { sigDocId, subscribeToSignature, type SignatureDoc } from "@/lib/firestore/signatures";
+import { getVolunteerFormHTML, type ReferrerConfig } from "@/lib/print/volunteer-form";
+import { Parent } from "@/lib/types";
 import type { Gender } from "@/lib/types";
+import { REFERRER_SIG_ROLE, ReferrerSignatureDialog } from "@/components/referrer-signature-dialog";
 import { RemoteSignature } from "@/components/remote-signature";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,160 +23,6 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
-
-// ─── Volunteer form HTML generator ───────────────────────────────────────────
-
-function formatDateHe(iso: string | undefined) {
-  if (!iso) return "____";
-  return new Date(iso).toLocaleDateString("he-IL", { day: "numeric", month: "numeric", year: "numeric" });
-}
-
-function daysBetween(start: string | undefined, end: string | undefined): number {
-  if (!start || !end) return 0;
-  return Math.max(1, Math.round((new Date(end).getTime() - new Date(start).getTime()) / 86400000) + 1);
-}
-
-type ReferrerConfig = { date: string; referrerName: string; referrerRole: string };
-
-function getVolunteerFormHTML(parent: Parent, trip: Trip | null, idNumber?: string, address?: string, signature?: string, referrer?: ReferrerConfig): string {
-  const name      = parent.name || "___";
-  const phone     = parent.phone || "___";
-  const tripName  = trip?.name || "___";
-  const school    = trip?.schoolName || "___";
-  const startDate = formatDateHe(trip?.startDate);
-  const endDate   = formatDateHe(trip?.endDate);
-  const days      = trip?.startDate && trip?.endDate ? daysBetween(trip.startDate, trip.endDate) : "__";
-
-  const idDigits = idNumber
-    ? idNumber.padStart(9, " ").split("")
-    : Array(9).fill(" ");
-  // Wrap in dir="ltr" so boxes flow left-to-right even inside the RTL document
-  const idBoxes = `<span dir="ltr" style="display:inline-block;">${
-    idDigits.map((d) =>
-      `<span style="display:inline-block;width:22px;height:22px;border:1px solid #000;margin-right:2px;text-align:center;line-height:22px;font-weight:bold;">${d.trim() || "&nbsp;"}</span>`
-    ).join("")
-  }</span>`;
-
-  return `
-<div dir="rtl" style="font-family: 'David', 'Arial', sans-serif; max-width: 700px; margin: 0 auto; padding: 32px; font-size: 14px; line-height: 1.8; color: #000;">
-  <div style="text-align: center; margin-bottom: 24px;">
-    <p style="font-weight: bold;">נספח ט'</p>
-    <p style="font-weight: bold; font-size: 16px; text-decoration: underline;">טופס ביטוח למתנדב</p>
-  </div>
-
-  <table style="width: 100%; border-collapse: collapse; margin-bottom: 12px;">
-    <tr>
-      <td style="padding: 4px 0; width: 60%;">
-        <span>הרינו לאשר בזה כי המתנדב/ת </span>
-        <span style="border-bottom: 1px solid #000; display: inline-block; min-width: 200px; font-weight: bold;">&nbsp;${name}&nbsp;</span>
-      </td>
-    </tr>
-  </table>
-
-  <div style="margin-bottom: 12px;">
-    <span>מס' ת.ז &nbsp;</span>
-    ${idBoxes}
-  </div>
-
-  <table style="width: 100%; border-collapse: collapse; margin-bottom: 12px;">
-    <tr>
-      <td style="padding: 4px 0; width: 50%;">
-        <span>כתובת </span>
-        <span style="border-bottom: 1px solid #000; display: inline-block; min-width: 180px; font-weight: ${address ? "bold" : "normal"};">&nbsp;${address || ""}&nbsp;</span>
-      </td>
-      <td style="padding: 4px 0;">
-        <span>מס' טלפון </span>
-        <span style="border-bottom: 1px solid #000; display: inline-block; min-width: 120px; font-weight: bold;">&nbsp;${phone}&nbsp;</span>
-      </td>
-    </tr>
-  </table>
-
-  <div style="margin-bottom: 8px;">
-    <span>התנדב לעבוד בתפקיד </span>
-    <span style="border-bottom: 1px solid #000; display: inline-block; min-width: 300px;">&nbsp;הורה מלווה&nbsp;</span>
-  </div>
-
-  <div style="margin-bottom: 8px;">
-    <span>למען </span>
-    <span style="border-bottom: 1px solid #000; display: inline-block; min-width: 380px;">&nbsp;${tripName} — ${school}&nbsp;</span>
-  </div>
-
-  <p style="font-size: 12px; color: #444; margin-bottom: 16px;">
-    (יש לציין את זהות הגוף או האדם שהפעולה נשנית למענו וכן את מקום הפעולה)
-  </p>
-
-  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
-    <tr>
-      <td style="padding: 4px 0; width: 33%;">
-        <span>מתאריך </span>
-        <span style="border-bottom: 1px solid #000; display: inline-block; min-width: 90px;">&nbsp;${startDate}&nbsp;</span>
-      </td>
-      <td style="padding: 4px 0; width: 33%;">
-        <span>עד תאריך </span>
-        <span style="border-bottom: 1px solid #000; display: inline-block; min-width: 90px;">&nbsp;${endDate}&nbsp;</span>
-      </td>
-      <td style="padding: 4px 0;">
-        <span>לתקופה של </span>
-        <span style="border-bottom: 1px solid #000; display: inline-block; min-width: 40px;">&nbsp;${days}&nbsp;</span>
-        <span> ימים</span>
-      </td>
-    </tr>
-  </table>
-
-  <table style="width: 100%; border-collapse: collapse; border: 1px solid #000; margin-bottom: 32px;">
-    <thead>
-      <tr style="background: #f5f5f5;">
-        <th style="border: 1px solid #000; padding: 6px; text-align: right;">תאריך</th>
-        <th style="border: 1px solid #000; padding: 6px; text-align: right;">שם נותן ההפניה</th>
-        <th style="border: 1px solid #000; padding: 6px; text-align: right;">תפקידו</th>
-        <th style="border: 1px solid #000; padding: 6px; text-align: right;">חותמת ביה"ס וחתימה</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td style="border: 1px solid #000; padding: 8px 6px; vertical-align: top;">${referrer?.date || "&nbsp;"}</td>
-        <td style="border: 1px solid #000; padding: 8px 6px; vertical-align: top; font-weight: bold;">${referrer?.referrerName || "&nbsp;"}</td>
-        <td style="border: 1px solid #000; padding: 8px 6px; vertical-align: top;">${referrer?.referrerRole || "&nbsp;"}</td>
-        <td style="border: 1px solid #000; padding: 24px 6px;">&nbsp;</td>
-      </tr>
-    </tbody>
-  </table>
-
-  <div style="margin-bottom: 24px; text-align: left;">
-    <p style="font-weight: bold; text-align: right; margin-bottom: 16px;">אישור המתנדב לקבלת התפקיד</p>
-    <table style="width: 60%; margin-right: auto; border-collapse: collapse;">
-      <tr>
-        <td style="padding: 0 16px 0 16px; text-align: center; width: 50%;">
-          <table style="width: 100%; border-collapse: collapse;">
-            <tr>
-              <td style="height: 44px; vertical-align: bottom; text-align: center; padding-bottom: 4px; border-bottom: 1px solid #000;">
-                <span style="font-weight: bold;">${name}</span>
-              </td>
-            </tr>
-            <tr>
-              <td style="text-align: center; padding-top: 4px; font-size: 12px;">שם</td>
-            </tr>
-          </table>
-        </td>
-        <td style="padding: 0 16px 0 16px; text-align: center; width: 50%;">
-          <table style="width: 100%; border-collapse: collapse;">
-            <tr>
-              <td style="height: 72px; vertical-align: bottom; text-align: center; padding-bottom: 4px; border-bottom: 1px solid #000;">
-                ${signature ? `<img src="${signature}" style="max-height:64px;max-width:180px;display:block;margin:0 auto;" />` : "&nbsp;"}
-              </td>
-            </tr>
-            <tr>
-              <td style="text-align: center; padding-top: 4px; font-size: 12px;">חתימה</td>
-            </tr>
-          </table>
-        </td>
-      </tr>
-    </table>
-  </div>
-
-  <p style="font-size: 12px; color: #444;">העתק : תיק טיולים של ביה"ס.</p>
-</div>`;
-}
 
 // ─── Form data ────────────────────────────────────────────────────────────────
 
@@ -202,6 +51,15 @@ export function ParentsClient() {
   const [refForm, setRefForm] = useState<ReferrerConfig>(EMPTY_REF);
   const [refSaving, setRefSaving] = useState(false);
 
+  // Referrer signature — one per trip, shown over the stamp on every form
+  const [refSigDoc, setRefSigDoc] = useState<SignatureDoc | null>(null);
+  const [refSigDialogOpen, setRefSigDialogOpen] = useState(false);
+  // Only valid for the person who signed: renaming the referrer requires a new signature
+  const refSignature =
+    refSigDoc?.status === "signed" && refSigDoc.leaderName === referrer.referrerName ? refSigDoc.signature : null;
+
+  useEffect(() => subscribeToSignature(sigDocId(tripId, REFERRER_SIG_ROLE), setRefSigDoc), [tripId]);
+
   useEffect(() => {
     return subscribeToAppendix(tripId, "volunteer-config", (data) => {
       if (data) {
@@ -224,6 +82,8 @@ export function ParentsClient() {
       setRefSaving(false);
     }
   }
+
+  const formBase = { trip: trip ?? null, referrer, referrerSignature: refSignature };
 
   // Build student suggestions from going students
   const goingStudents = students.filter((s) => s.isGoing);
@@ -284,14 +144,14 @@ export function ParentsClient() {
   return (
     <div className="max-w-2xl">
       {/* Header */}
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
           <h1 className="text-xl font-semibold text-foreground">הורים מלווים</h1>
           <p className="text-sm text-muted-foreground mt-0.5">
             {parents.length > 0 ? `${parents.length} הורים` : "אין הורים מלווים עדיין"}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => { setRefForm(referrer); setRefDialogOpen(true); }}
             className="flex items-center gap-1.5 text-sm px-3 py-2 border border-border rounded-[var(--radius-sm)] text-muted-foreground hover:bg-muted transition-colors"
@@ -304,6 +164,17 @@ export function ParentsClient() {
               ? <span>נותן הפניה: <strong>{referrer.referrerName}</strong></span>
               : <span className="text-amber-600">הגדר נותן הפניה ↗</span>
             }
+          </button>
+          <button
+            onClick={() => setRefSigDialogOpen(true)}
+            disabled={!referrer.referrerName}
+            className="flex items-center gap-1.5 text-sm px-3 py-2 border border-border rounded-[var(--radius-sm)] text-muted-foreground hover:bg-muted transition-colors disabled:opacity-50 disabled:pointer-events-none"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+            </svg>
+            חתימת נותן ההפניה
+            {refSignature && <span className="text-green-700" aria-label="נחתם">✓</span>}
           </button>
           <Button onClick={openAdd}>
             <svg className="w-4 h-4 ml-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -418,8 +289,8 @@ export function ParentsClient() {
                             leaderName={parent.name}
                             label=""
                             requiresId={true}
-                            getPreviewHTML={() => getVolunteerFormHTML(parent, trip ?? null, undefined, undefined, undefined, referrer)}
-                            getPrintHTML={(idNum, addr, sig) => getVolunteerFormHTML(parent, trip ?? null, idNum, addr, sig, referrer)}
+                            getPreviewHTML={() => getVolunteerFormHTML({ ...formBase, formId: parent.id, name: parent.name, phone: parent.phone })}
+                            getPrintHTML={(idNum, addr, sig) => getVolunteerFormHTML({ ...formBase, formId: parent.id, name: parent.name, phone: parent.phone, idNumber: idNum, address: addr, signature: sig })}
                           />
                         </div>
                       )}
@@ -477,6 +348,18 @@ export function ParentsClient() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ReferrerSignatureDialog
+        open={refSigDialogOpen}
+        onOpenChange={setRefSigDialogOpen}
+        tripId={tripId}
+        tripName={trip?.name ?? ""}
+        schoolName={trip?.schoolName ?? ""}
+        referrerName={referrer.referrerName}
+        signature={refSignature}
+        previousSigner={refSigDoc?.status === "signed" && !refSignature ? refSigDoc.leaderName : null}
+        getPreviewHTML={() => getVolunteerFormHTML({ ...formBase, referrerSignature: null, formId: tripId, name: "(כל הורה מלווה בטיול)" })}
+      />
 
       {/* Add/Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
