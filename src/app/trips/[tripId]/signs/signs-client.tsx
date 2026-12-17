@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { getAppendix, saveAppendix, subscribeToAppendix } from "@/lib/firestore/appendix";
 import { extractVavBuses, formatVavClassSelections } from "@/lib/vav";
+import { buildBusSignSvg, loadSignFont } from "@/lib/print/bus-sign";
 
 const MAX_LOGO_KB = 200;
 
@@ -11,45 +12,12 @@ type Bus = { id: string; num: string; classes: string };
 
 type SignsData = { logo: string; buses: Bus[] };
 
-// ── Sign HTML builder (matches original site exactly) ─────────────────────────
+// ── Printing ──────────────────────────────────────────────────────────────────
 
-function esc(s: string) {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
+async function printSigns(buses: Bus[], logo: string) {
+  await loadSignFont(document);
+  const bodyHtml = buses.map((b) => `<div class="sign-page">${buildBusSignSvg(b, logo)}</div>`).join("");
 
-function getClassFontSize(classes: string): number {
-  const len = classes.trim().length;
-  if (len <= 4) return 160;      // e.g. "ט׳1"
-  if (len <= 8) return 130;      // e.g. "ח׳2, ח׳6"
-  if (len <= 11) return 105;     // e.g. "ט׳1, ט׳2"
-  if (len <= 15) return 82;      // e.g. "ט׳1, ט׳2, ט׳3"
-  if (len <= 20) return 64;      // e.g. "ח׳3, ח׳1 (א׳), ט׳2"
-  if (len <= 26) return 50;      // e.g. 4 classes
-  if (len <= 34) return 40;
-  return 34;
-}
-
-function buildSignHtml(bus: Bus, logo: string): string {
-  const fontSize = getClassFontSize(bus.classes);
-  const logoHtml = logo
-    ? `<img src="${esc(logo)}" style="position:absolute;top:10mm;left:10mm;max-height:43.2mm;max-width:57.6mm;object-fit:contain" onerror="this.style.display='none'">`
-    : "";
-
-  return `<div class="sign-page" style="display:flex;flex-direction:column;align-items:center;justify-content:center;
-    width:297mm;height:210mm;max-width:297mm;max-height:210mm;
-    border:8px solid #1b4332;box-sizing:border-box;position:relative;background:white;
-    font-family:Arial,'Noto Sans Hebrew',sans-serif;direction:rtl;padding:10mm 14mm;overflow:hidden">
-    ${logoHtml}
-    <div style="font-size:30pt;font-weight:bold;color:#666;margin-bottom:8mm;text-align:center;line-height:1;letter-spacing:1px">
-      ${esc(bus.num)}
-    </div>
-    <div style="font-size:${fontSize}pt;font-weight:bold;color:#1b4332;line-height:1;text-align:center;white-space:nowrap;max-width:100%;overflow:hidden">
-      ${esc(bus.classes)}
-    </div>
-  </div>`;
-}
-
-function openSignPrintWindow(bodyHtml: string) {
   const html = `<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><style>
     @page { size: A4 landscape; margin: 0; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -91,16 +59,34 @@ function openSignPrintWindow(bodyHtml: string) {
   const doc = iframe.contentDocument ?? iframe.contentWindow?.document;
   if (!doc) { document.body.removeChild(iframe); return; }
 
+  // Wait for the logo, but never block printing on a slow or broken URL
+  const loaded = new Promise<void>((resolve) => {
+    iframe.addEventListener("load", () => resolve(), { once: true });
+    setTimeout(resolve, 3000);
+  });
+
   doc.open();
   doc.write(html);
   doc.close();
 
-  // Give images a moment to load before printing
-  setTimeout(() => {
-    iframe.contentWindow?.focus();
-    iframe.contentWindow?.print();
-    setTimeout(() => document.body.removeChild(iframe), 1500);
-  }, 400);
+  await loaded;
+  await loadSignFont(doc);
+
+  iframe.contentWindow?.focus();
+  iframe.contentWindow?.print();
+  setTimeout(() => iframe.remove(), 1500);
+}
+
+// ── Sign preview (same SVG as the printed page) ───────────────────────────────
+
+function SignPreview({ bus, logo }: { bus: Bus; logo: string }) {
+  return (
+    <div
+      className="keep-white border border-border bg-white rounded overflow-hidden"
+      style={{ aspectRatio: "297/210" }}
+      dangerouslySetInnerHTML={{ __html: buildBusSignSvg(bus, logo) }}
+    />
+  );
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
@@ -117,6 +103,8 @@ export function SignsClient() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editNum, setEditNum] = useState("");
   const [editClasses, setEditClasses] = useState("");
+
+  const [fontReady, setFontReady] = useState(false);
 
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const isPending = useRef(false);
@@ -135,6 +123,11 @@ export function SignsClient() {
     });
     return () => unsub();
   }, [tripId]);
+
+  // Sign text is sized by measuring it, so previews re-render once the font is in
+  useEffect(() => {
+    void loadSignFont(document).then(() => setFontReady(true));
+  }, []);
 
   function scheduleAutoSave(updated: SignsData) {
     isPending.current = true;
@@ -258,37 +251,12 @@ export function SignsClient() {
   }
 
   function printOne(bus: Bus) {
-    openSignPrintWindow(buildSignHtml(bus, data.logo));
+    void printSigns([bus], data.logo);
   }
 
   function printAll() {
     if (!data.buses.length) return;
-    openSignPrintWindow(data.buses.map((b) => buildSignHtml(b, data.logo)).join(""));
-  }
-
-  // ── Sign preview (live, in-page) ──────────────────────────────────────────
-
-  function SignPreview({ bus }: { bus: Bus }) {
-    const fontSize = getClassFontSize(bus.classes);
-    return (
-      <div
-        className="keep-white relative flex flex-col items-center justify-center border-4 border-[#1b4332] bg-white rounded overflow-hidden"
-        style={{ aspectRatio: "297/210", padding: "6% 8%", fontFamily: "Arial, sans-serif", direction: "rtl" }}
-      >
-        {data.logo && (
-          <img src={data.logo} alt="לוגו" className="absolute top-2 left-2 max-h-[43px] max-w-[58px] object-contain" />
-        )}
-        <div className="font-bold text-center text-[#666] mb-1.5 leading-none" style={{ fontSize: "11pt" }}>
-          {bus.num}
-        </div>
-        <div
-          className="font-bold text-center text-[#1b4332] leading-none whitespace-nowrap max-w-full overflow-hidden"
-          style={{ fontSize: `${Math.round(fontSize * 0.35)}pt` }}
-        >
-          {bus.classes}
-        </div>
-      </div>
-    );
+    void printSigns(data.buses, data.logo);
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -504,11 +472,13 @@ export function SignsClient() {
               {/* Live preview (scaled down) */}
               <div className="max-w-xs mx-auto">
                 <SignPreview
+                  key={fontReady ? "font" : "fallback"}
                   bus={
                     editingId === bus.id
                       ? { ...bus, num: editNum, classes: editClasses }
                       : bus
                   }
+                  logo={data.logo}
                 />
               </div>
             </div>
