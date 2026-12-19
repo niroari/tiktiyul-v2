@@ -98,6 +98,7 @@ function buildDoc(innerHTML: string, title: string, options?: PrintOptions) {
  * containers so that no block is ever sliced across A4 page boundaries and every page
  * maintains consistent top/bottom/side margins.
  * Elements with `data-keep-with-next="true"` are kept together with the following block.
+ * Elements with `data-page-break-before="true"` always start a new page.
  */
 function paginateToA4Pages(iDoc: Document) {
   const rawBlocks = Array.from(iDoc.querySelectorAll<HTMLElement>("[data-print-block]"));
@@ -108,6 +109,10 @@ function paginateToA4Pages(iDoc: Document) {
   const groups: HTMLElement[][] = [];
   let currentGroup: HTMLElement[] = [];
   for (const block of blocks) {
+    if (block.getAttribute("data-page-break-before") === "true" && currentGroup.length > 0) {
+      groups.push(currentGroup);
+      currentGroup = [];
+    }
     currentGroup.push(block);
     if (block.getAttribute("data-keep-with-next") !== "true") {
       groups.push(currentGroup);
@@ -136,6 +141,10 @@ function paginateToA4Pages(iDoc: Document) {
   let hasItemsOnPage = false;
 
   for (const group of groups) {
+    if (hasItemsOnPage && group[0].getAttribute("data-page-break-before") === "true") {
+      current = createPage();
+      hasItemsOnPage = false;
+    }
     for (const el of group) {
       current.inner.appendChild(el);
     }

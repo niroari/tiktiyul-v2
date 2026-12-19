@@ -24,6 +24,9 @@ type StaffGroup = { id: string; label: string; rooms: StaffRoom[] };
 // Dialog uses specs (count × size) rather than expanded rooms
 type DlgStaffGroup = { id: string; label: string; specs: RoomSpec[] };
 
+// Print target for whatever belongs to no class: staff rooms, unlabeled empty rooms
+const PRINT_REST = "__rest__";
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function specsTotal(specs: RoomSpec[]) {
@@ -916,6 +919,7 @@ export function RoomsClient() {
 
   function roomBelongsToClass(room: Room, targetClass: string): boolean {
     if (targetClass === "all") return true;
+    if (targetClass === PRINT_REST) return !printableClasses.some((c) => roomBelongsToClass(room, c));
     const studs = room.studentIds.map((id) => studentById[id]).filter(Boolean);
     if (studs.length > 0) {
       return studs.some((s) => s.class === targetClass);
@@ -923,8 +927,39 @@ export function RoomsClient() {
     return room.classLabel === targetClass;
   }
 
+  // "All classes" prints one section per class, each starting on its own page, followed by
+  // a closing page with staff rooms and anything that belongs to no class.
+  function getPrintSections(targetClass: string): string[] {
+    if (targetClass !== "all") return [targetClass];
+    const hasContent = (target: string) =>
+      rooms.some((r) => roomBelongsToClass(r, target)) || getUnassignedFor(target).length > 0;
+    const classes = printableClasses.filter(hasContent);
+    const needsRest = classes.length === 0 || staffGroups.length > 0 || hasContent(PRINT_REST);
+    return needsRest ? [...classes, PRINT_REST] : classes;
+  }
+
+  function getUnassignedFor(target: string) {
+    return unassigned.filter((s) => (target === PRINT_REST ? !s.class : s.class === target));
+  }
+
+  function getSectionTitle(target: string): string {
+    if (target !== PRINT_REST) return `חלוקת חדרים — כיתה ${esc(target)}`;
+    if (printableClasses.length === 0) return "חלוקת חדרים";
+    const hasOtherRooms = rooms.some((r) => roomBelongsToClass(r, PRINT_REST)) || getUnassignedFor(PRINT_REST).length > 0;
+    if (!hasOtherRooms) return "חלוקת חדרים — אנשי צוות";
+    return staffGroups.length > 0 ? "חלוקת חדרים — חדרים נוספים וצוות" : "חלוקת חדרים — חדרים נוספים";
+  }
+
   function getHTML(targetClass: string = "all") {
-    const isSingleClass = targetClass !== "all";
+    return getPrintSections(targetClass).map(buildFullSection).join("");
+  }
+
+  function getCondensedHTML(targetClass: string = "all") {
+    return getPrintSections(targetClass).map(buildCondensedSection).join("");
+  }
+
+  function buildFullSection(targetClass: string) {
+    const isSingleClass = targetClass !== PRINT_REST;
     const sections = (["male", "female"] as const).map((gender) => {
       const gRooms = rooms.filter((r) => r.gender === gender && roomBelongsToClass(r, targetClass));
       if (gRooms.length === 0) return "";
@@ -979,9 +1014,7 @@ export function RoomsClient() {
           </div>`).join("")}`
       : "";
 
-    const targetUnassigned = isSingleClass
-      ? unassigned.filter((s) => s.class === targetClass)
-      : unassigned;
+    const targetUnassigned = getUnassignedFor(targetClass);
 
     const unassignedHTML = targetUnassigned.length > 0
       ? `<div data-print-block style="margin-top:16px;background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:10px;page-break-inside:avoid;break-inside:avoid">
@@ -996,10 +1029,10 @@ export function RoomsClient() {
         </div>`
       : "";
 
-    const headerTitle = isSingleClass ? `חלוקת חדרים — כיתה ${esc(targetClass)}` : "חלוקת חדרים";
+    const headerTitle = getSectionTitle(targetClass);
 
     return `
-      <div class="header" data-print-block data-keep-with-next="true">
+      <div class="header" data-print-block data-page-break-before="true" data-keep-with-next="true">
         <div class="title">${headerTitle}</div>
         ${trip ? `<div class="ministry">${esc(trip.name ?? "")} | ${esc(trip.schoolName ?? "")}</div>` : ""}
       </div>
@@ -1009,9 +1042,9 @@ export function RoomsClient() {
     `;
   }
 
-  function getCondensedHTML(targetClass: string = "all") {
-    const isSingleClass = targetClass !== "all";
-    const headerTitle = isSingleClass ? `חלוקת חדרים — כיתה ${esc(targetClass)}` : "חלוקת חדרים";
+  function buildCondensedSection(targetClass: string) {
+    const isSingleClass = targetClass !== PRINT_REST;
+    const headerTitle = getSectionTitle(targetClass);
 
     const rowStyle = "padding:5px 8px;border:1px solid #ccc;font-size:12px;vertical-align:top;";
     const thStyle  = "padding:5px 8px;border:1px solid #aaa;font-size:12px;background:#1b4332;color:white;font-weight:600;";
@@ -1024,7 +1057,7 @@ export function RoomsClient() {
 
       const rows = gRooms.map((room) => {
         const studs = room.studentIds.map((id) => studentById[id]).filter(Boolean);
-        const names = studs.map((s) => `${esc(s.lastName)} ${esc(s.firstName)}${isSingleClass ? "" : ` (${esc(s.class)})`}`).join(", ");
+        const names = studs.map((s) => `${esc(s.lastName)} ${esc(s.firstName)}${s.class === targetClass ? "" : ` (${esc(s.class)})`}`).join(", ");
         const capLabel = room.capacity !== undefined ? String(room.capacity) : "—";
         const countLabel = `${studs.length}${room.capacity !== undefined ? `/${room.capacity}` : ""}`;
         return `<tr>
@@ -1078,7 +1111,7 @@ export function RoomsClient() {
          </table>`
       : "";
 
-    const targetUnassigned = isSingleClass ? unassigned.filter((s) => s.class === targetClass) : unassigned;
+    const targetUnassigned = getUnassignedFor(targetClass);
     const unassignedSection = targetUnassigned.length > 0
       ? `<div data-print-block style="margin-top:8px;background:#fff3cd;border:1px solid #ffc107;border-radius:6px;padding:8px 10px;page-break-inside:avoid;break-inside:avoid">
            <span style="font-size:12px;font-weight:bold;">לא שובצו (${targetUnassigned.length}): </span>
@@ -1087,7 +1120,7 @@ export function RoomsClient() {
       : "";
 
     return `
-      <div class="header" data-print-block data-keep-with-next="true">
+      <div class="header" data-print-block data-page-break-before="true" data-keep-with-next="true">
         <div class="title">${headerTitle}</div>
         ${trip ? `<div class="ministry">${esc(trip.name ?? "")} | ${esc(trip.schoolName ?? "")}</div>` : ""}
       </div>
@@ -1650,8 +1683,8 @@ export function RoomsClient() {
 
             <p className="text-sm text-muted-foreground">
               {printFormat === "condensed"
-                ? "פורמט מקוצר — טבלה צפופה המתאימה לעמוד אחד עד שניים."
-                : "בחר/י האם להדפיס את כל הכיתות או רק חדרים של כיתה אחת:"}
+                ? "פורמט מקוצר — טבלה צפופה, כל כיתה בעמוד נפרד."
+                : "פורמט מלא — כרטיס לכל חדר, כל כיתה מתחילה בעמוד חדש."}
             </p>
 
             <div className="space-y-3">
