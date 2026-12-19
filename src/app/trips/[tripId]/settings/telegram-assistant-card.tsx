@@ -6,7 +6,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Send, ExternalLink, Key, Check, Copy, ShieldCheck } from "lucide-react";
-import { createClientTripPin } from "@/lib/firestore/trip-pins";
+import { authedFetch } from "@/lib/authed-fetch";
 
 export function TelegramAssistantCard() {
   const { tripId } = useParams<{ tripId: string }>();
@@ -24,28 +24,12 @@ export function TelegramAssistantCard() {
     setLoading(true);
     setError(null);
     try {
-      const generatedPin = await createClientTripPin(tripId);
+      const { pin: generatedPin } = await authedFetch<{ pin: string }>("/api/telegram/pin", { tripId });
       setPin(generatedPin);
       setTelegramLink(`https://t.me/${botUsername}?start=${generatedPin}`);
-    } catch (e: unknown) {
-      console.warn("Client PIN creation failed, trying server API route:", e);
-      try {
-        const res = await fetch("/api/telegram/pin", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ tripId }),
-        });
-        const data = await res.json();
-        if (data.pin) {
-          setPin(data.pin);
-          setTelegramLink(`https://t.me/${botUsername}?start=${data.pin}`);
-        } else {
-          setError(data.error || "שגיאה ביצירת קוד אימות");
-        }
-      } catch (serverErr: unknown) {
-        console.error("Server PIN fallback failed:", serverErr);
-        setError("שגיאה ביצירת קוד אימות. נסה שוב.");
-      }
+    } catch (e) {
+      console.error("PIN creation failed:", e);
+      setError("שגיאה ביצירת קוד אימות. נסה שוב.");
     } finally {
       setLoading(false);
     }

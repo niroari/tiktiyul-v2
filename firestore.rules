@@ -2,62 +2,50 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Links and codes (classTokens, roomFillTokens, tripViewTokens, tripPinCodes,
+    // trip_pin_codes) are deliberately absent: only the server reads and writes them.
+    // A readable token collection can be listed, and that reveals every trip.
+
     // ── Signatures ────────────────────────────────────────────────────────────
+    function ownsSignature(tripId) {
+      // Quick forms have no trip; their tripId is 'q_' + the owner's uid
+      return request.auth != null && (tripId == ('q_' + request.auth.uid) || isMember(tripId));
+    }
+
     match /signatures/{docId} {
-      allow read: if true;
-      allow create: if true;
+      // Anyone with the link can open a document that still waits for a signature.
+      // Once signed it holds an ID number and address, so only its owners can read it.
+      // No list access: it would expose every document.
+      allow get: if resource == null ||
+        resource.data.status == "pending" ||
+        ownsSignature(resource.data.tripId);
+      allow create: if ownsSignature(request.resource.data.tripId) &&
+        docId.matches(request.resource.data.tripId + '_.+');
       allow update: if
-        // Authenticated trip member resending / resetting the request
-        isMember(resource.data.tripId) ||
-        // Quick-form signature (no trip) — owner resending
-        (request.auth != null && resource.data.tripId == ('q_' + request.auth.uid)) ||
+        // Owner resending / resetting the request
+        (
+          request.resource.data.tripId == resource.data.tripId &&
+          ownsSignature(resource.data.tripId)
+        ) ||
         // Public signer submitting their signature (no auth required)
         (
           resource.data.status == "pending" &&
           request.time < resource.data.expiresAt &&
           request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(["signature", "status", "signedAt"]) &&
+            .hasOnly(["signature", "status", "signedAt", "idNumber", "address"]) &&
           request.resource.data.status == "signed" &&
           request.resource.data.signature is string &&
-          request.resource.data.signature.size() < 300000
+          request.resource.data.signature.size() < 300000 &&
+          request.resource.data.get("idNumber", "").size() <= 20 &&
+          request.resource.data.get("address", "").size() <= 300
         );
       allow delete: if false;
     }
 
-    // ── Class tokens (teacher edit links) ────────────────────────────────────
-    match /classTokens/{token} {
-      allow read: if true;   // public — needed by teacher edit page
-      allow create, update: if request.auth != null;
-      allow delete: if false;
-    }
-
-    // ── Room-fill tokens (teacher room assignment links) ─────────────────────
-    match /roomFillTokens/{token} {
-      allow read: if true;
-      allow create, update: if request.auth != null;
-      allow delete: if false;
-    }
-
-    // ── Trip PIN codes (WhatsApp connection links) ───────────────────────────
-    match /tripPinCodes/{pin} {
-      allow read: if true;
-      allow create, update: if request.auth != null;
-      allow delete: if false;
-    }
-
-    match /trip_pin_codes/{pin} {
-      allow read: if true;
-      allow create, update: if request.auth != null;
-      allow delete: if false;
-    }
-
-    // ── Invite token reverse lookup ───────────────────────────────────────────
-    // Public read so non-members can resolve a tripId from an invite token
-    // without querying the protected trips collection.
+    // ── Invite links ──────────────────────────────────────────────────────────
+    // Members create them; joining goes through the server (/api/join/[token]).
     match /inviteTokens/{token} {
-      allow read: if true;
-      allow create, update: if request.auth != null;
-      allow delete: if false;
+      allow create: if isMember(request.resource.data.tripId);
     }
 
     // ── Quick forms (standalone, no trip) ────────────────────────────────────
@@ -95,29 +83,12 @@ service cloud.firestore {
       allow read:   if canReadTrip(resource.data);
       allow create: if request.auth != null &&
         request.resource.data.ownerUid == request.auth.uid;
-      allow update: if request.auth != null && (
-        resource.data.ownerUid == request.auth.uid ||
-        request.auth.uid in resource.data.collaborators ||
-        (
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(["collaborators", "updatedAt"]) &&
-          request.auth.uid in request.resource.data.collaborators
-        )
-      );
+      allow update: if canReadTrip(resource.data);
       allow delete: if request.auth != null &&
         resource.data.ownerUid == request.auth.uid;
 
       match /{subcollection}/{docId} {
         allow read, write: if isMember(tripId);
-      }
-
-      // Students: readable without auth so teachers with a class/room-fill token
-      // link can load their class list. This is a known gap — the proper fix is
-      // to move student reads behind a Cloud Function that validates the token
-      // server-side, but that requires a backend refactor. The tripId (UUID) is
-      // not a guessable secret; treat this as low-auth-barrier, not no-barrier.
-      // Writes require trip membership (generic subcollection rule above applies).
-      match /students/{studentId} {
-        allow read: if true;
       }
 
       // Pending updates: teachers write publicly via a token link.

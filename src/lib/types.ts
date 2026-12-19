@@ -74,17 +74,10 @@ export type Parent = {
   childClass: string;  // that student's class
 };
 
-// ─── Class token (teacher edit link) ─────────────────────────────────────────
+// ─── Class links (teacher links that propose changes) ────────────────────────
 
-export type ClassToken = {
-  token: string;       // doc ID = UUID token
-  tripId: string;
-  class: string;       // e.g. "ז׳1"
-  tripName: string;
-  schoolName: string;
-  createdAt: Timestamp;
-  expiresAt: Timestamp;
-};
+export type ClassLinkKind = "class-edit" | "room-fill";
+export type ClassLink = { token: string; class: string };
 
 // ─── Pending update (teacher-proposed student change OR room assignment) ────────
 

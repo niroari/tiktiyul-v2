@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useAuth } from "@/components/auth-provider";
-import { joinTripByToken } from "@/lib/firestore/trips";
 
 export default function JoinPage() {
   const { token } = useParams<{ token: string }>();
@@ -22,8 +21,13 @@ export default function JoinPage() {
     async function doJoin() {
       setState("joining");
       try {
-        const tripId = await joinTripByToken(token, user!.uid);
-        if (!tripId) { setState("not_found"); return; }
+        const res = await fetch(`/api/join/${encodeURIComponent(token)}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${await user!.getIdToken()}` },
+        });
+        if (res.status === 404) { setState("not_found"); return; }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const { tripId } = (await res.json()) as { tripId: string };
         router.replace(`/trips/${tripId}`);
       } catch {
         setState("error");

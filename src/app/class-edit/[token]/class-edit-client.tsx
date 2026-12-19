@@ -2,13 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { getClassToken } from "@/lib/firestore/class-tokens";
-import { getStudents } from "@/lib/firestore/students";
 import { submitPendingUpdate } from "@/lib/firestore/pending-updates";
-import type { ClassToken, Student } from "@/lib/types";
+import type { ClassEditData } from "@/lib/class-edit";
 
 type DraftStudent = {
-  student: Student;
+  student: ClassEditData["students"][number];
   isGoing: boolean;
   vegetarian: boolean;
   vegan: boolean;
@@ -18,7 +16,7 @@ type DraftStudent = {
   dirty: boolean;
 };
 
-function Shell({ tokenDoc, children }: { tokenDoc: ClassToken | null; children: React.ReactNode }) {
+function Shell({ tokenDoc, children }: { tokenDoc: ClassEditData | null; children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-[#f6faf8] px-4 py-8" dir="rtl">
       <div className="max-w-2xl mx-auto space-y-5">
@@ -39,25 +37,21 @@ function Shell({ tokenDoc, children }: { tokenDoc: ClassToken | null; children: 
 export function ClassEditClient() {
   const { token } = useParams<{ token: string }>();
 
-  const [tokenDoc, setTokenDoc]   = useState<ClassToken | null>(null);
+  const [tokenDoc, setTokenDoc]   = useState<ClassEditData | null>(null);
   const [drafts, setDrafts]       = useState<DraftStudent[]>([]);
-  const [state, setState]         = useState<"loading" | "ready" | "invalid" | "expired" | "submitting" | "done">("loading");
+  const [state, setState]         = useState<"loading" | "ready" | "invalid" | "expired" | "error" | "submitting" | "done">("loading");
   const [submitError, setSubmitError] = useState("");
 
   useEffect(() => {
     async function load() {
       try {
-        const doc = await getClassToken(token);
-        if (!doc) { setState("invalid"); return; }
-        const expired = doc.expiresAt?.toDate() < new Date();
-        if (expired) { setState("expired"); return; }
-        setTokenDoc(doc);
-
-        const students = await getStudents(doc.tripId);
-        const classStudents = students
-          .filter((s) => s.class === doc.class)
-          .sort((a, b) => a.lastName.localeCompare(b.lastName, "he"));
-        setDrafts(classStudents.map((s) => ({
+        const res = await fetch(`/api/class-edit/${encodeURIComponent(token)}`, { cache: "no-store" });
+        if (res.status === 404) { setState("invalid"); return; }
+        if (res.status === 410) { setState("expired"); return; }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as ClassEditData;
+        setTokenDoc(data);
+        setDrafts(data.students.map((s) => ({
           student: s,
           isGoing: s.isGoing,
           vegetarian: s.dietaryFlags?.vegetarian ?? false,
@@ -70,7 +64,7 @@ export function ClassEditClient() {
         setState("ready");
       } catch (e) {
         console.error("class-edit load error:", e);
-        setState("invalid");
+        setState("error");
       }
     }
     load();
@@ -123,6 +117,22 @@ export function ClassEditClient() {
         <div className="text-2xl">⚠️</div>
         <p className="font-medium">הקישור אינו תקף</p>
         <p className="text-sm text-muted-foreground">בקש/י קישור חדש מאחראי/ת הטיול.</p>
+      </div>
+    </Shell>
+  );
+
+  if (state === "error") return (
+    <Shell tokenDoc={null}>
+      <div className="bg-white rounded-xl border border-border p-8 text-center space-y-3">
+        <div className="text-2xl">⚠️</div>
+        <p className="font-medium">לא הצלחנו לטעון את רשימת התלמידים</p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="text-sm px-4 py-2 border border-border rounded-lg hover:bg-muted transition-colors"
+        >
+          נסה/י שוב
+        </button>
       </div>
     </Shell>
   );

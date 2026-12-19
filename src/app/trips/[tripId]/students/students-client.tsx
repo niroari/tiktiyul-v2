@@ -6,9 +6,9 @@ import { useStudents } from "@/hooks/use-students";
 import { useTrip } from "@/hooks/use-trip";
 import { addStudent, updateStudent, deleteStudent, deleteAllStudents } from "@/lib/firestore/students";
 import { MessageTemplateEditor, fillTemplate, openWhatsApp, useMessageTemplate } from "@/components/message-editor";
-import { createClassToken, listClassTokensForTrip } from "@/lib/firestore/class-tokens";
+import { createClassLink, listClassLinks } from "@/lib/firestore/class-tokens";
 import { ExcelImport } from "@/components/excel-import";
-import { Student, Gender, ClassToken } from "@/lib/types";
+import { Student, Gender, ClassLink } from "@/lib/types";
 import { PrintStudentsDialog } from "./print-students-dialog";
 
 type DietaryFlags = Student["dietaryFlags"];
@@ -79,7 +79,7 @@ export function StudentsClient() {
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
-  const [tokens, setTokens] = useState<ClassToken[]>([]);
+  const [tokens, setTokens] = useState<ClassLink[]>([]);
   const message = useMessageTemplate(tripId, "class-edit", DEFAULT_MESSAGE);
   const [generatingClass, setGeneratingClass] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
@@ -210,15 +210,15 @@ export function StudentsClient() {
 
   async function openShareDialog() {
     setShareDialogOpen(true);
-    const existing = await listClassTokensForTrip(tripId);
+    const existing = await listClassLinks(tripId, "class-edit");
     setTokens(existing);
   }
 
   async function generateToken(className: string) {
     setGeneratingClass(className);
     try {
-      await createClassToken(tripId, className, trip?.name ?? "", trip?.schoolName ?? "");
-      const updated = await listClassTokensForTrip(tripId);
+      await createClassLink(tripId, "class-edit", className);
+      const updated = await listClassLinks(tripId, "class-edit");
       setTokens(updated);
     } finally {
       setGeneratingClass(null);

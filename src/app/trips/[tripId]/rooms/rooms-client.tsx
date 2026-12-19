@@ -11,8 +11,8 @@ import { Button } from "@/components/ui/button";
 import { StudentAssignSheet } from "@/components/rooms/student-assign-sheet";
 import { HostelMessageDialog } from "@/components/rooms/hostel-message-dialog";
 import { MessageTemplateEditor, fillTemplate, openWhatsApp, useMessageTemplate } from "@/components/message-editor";
-import { createRoomFillToken, listRoomFillTokensForTrip } from "@/lib/firestore/room-fill-tokens";
-import type { RoomFillToken } from "@/lib/firestore/room-fill-tokens";
+import { createClassLink, listClassLinks } from "@/lib/firestore/class-tokens";
+import type { ClassLink } from "@/lib/types";
 import { roomsForClass, type Room } from "@/lib/rooms";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -548,7 +548,7 @@ export function RoomsClient() {
   const [dragOverRoom, setDragOverRoom] = useState<string | null>(null);
   const [addMenuOpen,    setAddMenuOpen]    = useState<"male" | "female" | null>(null);
   const [shareOpen,      setShareOpen]      = useState(false);
-  const [roomTokens,     setRoomTokens]     = useState<RoomFillToken[]>([]);
+  const [roomTokens,     setRoomTokens]     = useState<ClassLink[]>([]);
   const message = useMessageTemplate(tripId, "room-fill", DEFAULT_MESSAGE);
   const [generatingClass, setGeneratingClass] = useState<string | null>(null);
   const [copiedToken,    setCopiedToken]    = useState<string | null>(null);
@@ -787,7 +787,7 @@ export function RoomsClient() {
 
   async function openShareDialog() {
     setShareOpen(true);
-    const existing = await listRoomFillTokensForTrip(tripId);
+    const existing = await listClassLinks(tripId, "room-fill");
     setRoomTokens(existing);
   }
 
@@ -795,8 +795,8 @@ export function RoomsClient() {
     setGeneratingClass(className);
     setShareError(null);
     try {
-      await createRoomFillToken(tripId, className, trip?.name ?? "", trip?.schoolName ?? "");
-      const updated = await listRoomFillTokensForTrip(tripId);
+      await createClassLink(tripId, "room-fill", className);
+      const updated = await listClassLinks(tripId, "room-fill");
       setRoomTokens(updated);
     } catch (e) {
       console.error("generateRoomToken error:", e);

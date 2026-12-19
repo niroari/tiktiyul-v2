@@ -11,7 +11,6 @@ import {
   query,
   orderBy,
   where,
-  arrayUnion,
   type Unsubscribe,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -20,9 +19,8 @@ import { Trip } from "@/lib/types";
 // v2 uses top-level "trips" collection (v1 used users/{uid}/trips)
 const tripsCol = collection(db, "trips");
 
-// Public reverse lookup: inviteTokens/{token} = { tripId }
-// Allows non-members to look up a tripId by invite token without querying the
-// protected trips collection.
+// Reverse lookup: inviteTokens/{token} = { tripId }. Written by trip members,
+// read only by the server (/api/join/[token]).
 const inviteTokensCol = collection(db, "inviteTokens");
 
 export function tripDoc(tripId: string) {
@@ -120,24 +118,10 @@ export function subscribeToUserTrips(
 
 export async function generateInviteToken(tripId: string): Promise<string> {
   const token = crypto.randomUUID();
-  // Write token to the trip doc AND to the public reverse-lookup collection so
-  // non-members can resolve a tripId without querying the protected trips collection.
+  // Also stored in the reverse-lookup collection, where the server finds the trip when someone joins.
   await Promise.all([
     updateDoc(tripDoc(tripId), { inviteToken: token, updatedAt: serverTimestamp() }),
     setDoc(doc(inviteTokensCol, token), { tripId }),
   ]);
   return token;
-}
-
-export async function joinTripByToken(token: string, uid: string): Promise<string | null> {
-  // Look up tripId from the public inviteTokens collection — no auth required,
-  // avoids querying the protected trips collection.
-  const linkSnap = await getDoc(doc(inviteTokensCol, token));
-  if (!linkSnap.exists()) return null;
-  const tripId = (linkSnap.data() as { tripId: string }).tripId;
-
-  // arrayUnion is idempotent — safe to call even if already a collaborator.
-  // The Firestore update rule permits any auth'd user to add themselves to collaborators.
-  await updateDoc(tripDoc(tripId), { collaborators: arrayUnion(uid), updatedAt: serverTimestamp() });
-  return tripId;
 }

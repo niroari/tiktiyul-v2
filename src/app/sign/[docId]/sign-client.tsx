@@ -107,7 +107,10 @@ export function SignClient() {
 
       setSigDoc(doc);
       setState("ready");
-    }).catch(() => setState("invalid"));
+    }).catch((e) => {
+      // A signed document holds the signer's ID number, so only trip members can still read it.
+      setState(e?.code === "permission-denied" ? "already_signed" : "invalid");
+    });
   }, [docId]);
 
   async function handleSubmit() {
@@ -187,8 +190,8 @@ export function SignClient() {
         <div className="space-y-4">
           {sigDoc?.previewHTML && <DocumentPreview html={sigDoc.previewHTML} />}
           <div className="bg-white rounded-xl border border-border p-6 space-y-4">
-            <InfoCard doc={sigDoc!} />
-            <div className="border-t border-border pt-4 text-center space-y-2">
+            {sigDoc && <InfoCard doc={sigDoc} />}
+            <div className={`text-center space-y-2 ${sigDoc ? "border-t border-border pt-4" : ""}`}>
               <span className="text-sm text-green-700 font-medium">✓ מסמך זה כבר נחתם</span>
               {sigDoc?.idNumber && (
                 <p className="text-xs text-muted-foreground">ת.ז: <span className="font-medium text-foreground">{sigDoc.idNumber}</span></p>

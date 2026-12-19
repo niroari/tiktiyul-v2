@@ -1,18 +1,16 @@
-import { NextRequest, NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
 import { generateTripPin } from "@/lib/server/session-manager";
+import { authorizeTripMember, fail, jsonNoStore } from "@/lib/server/trip-auth";
 
+/** A PIN connects a Telegram chat to all of the trip's data, so only trip members may create one. */
 export async function POST(req: NextRequest) {
   try {
-    const { tripId } = await req.json();
-    if (!tripId) {
-      return NextResponse.json({ error: "tripId is required" }, { status: 400 });
-    }
-
-    const pin = await generateTripPin(tripId);
-    return NextResponse.json({ pin });
-  } catch (err: unknown) {
+    const body = (await req.json().catch(() => null)) as { tripId?: unknown } | null;
+    const trip = await authorizeTripMember(req, body?.tripId);
+    if (trip instanceof Response) return trip;
+    return jsonNoStore({ pin: await generateTripPin(body!.tripId as string) });
+  } catch (err) {
     console.error("Error generating trip PIN:", err);
-    const message = err instanceof Error ? err.message : "Failed to generate PIN";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return fail("server", 500);
   }
 }
