@@ -17,11 +17,29 @@ import {
 import { AppendixActions, printHTML, sharePDF, esc } from "@/components/appendix-actions";
 import { MessageDraftField, openWhatsApp, type MessageDrafts } from "@/components/message-editor";
 import type { Student } from "@/lib/types";
+import {
+  CREW_ROLES,
+  PART_LABELS,
+  splitKey,
+  isSplitSel,
+  parseSplit,
+  splitLabel,
+  calcEscorts,
+  cloneSplits,
+  normalizeSplitStudents,
+  migrateData,
+  busStudents,
+  countBusStudents,
+  getBusCrewMembers,
+  type ControlBus as Bus,
+  type ControlDay as DayData,
+  type ControlData as VavData,
+  type ControlExtraTeacher as ExtraTeacher,
+} from "@/lib/vav";
 import { SplitStudentsDialog } from "./split-students-dialog";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const CREW_ROLES = ["מורה אחראי/ת", "מורה נוסף", "נהג", "מאבטח/חובש", "מדריך"];
 const DEFAULT_EXTRA_ROLES = [
   "מורה",
   "מורה מלווה",
@@ -38,43 +56,8 @@ const DEFAULT_EXTRA_ROLES = [
   "מנהל טיול",
   "נהג",
 ];
-const PART_LABELS = ["חלק א׳", "חלק ב׳", "חלק ג׳", "חלק ד׳"];
 
-function splitKey(cls: string, part: number) { return `${cls}|${part}`; }
-function isSplitSel(sel: string) { return sel.includes("|"); }
-function parseSplit(sel: string): [string, number] {
-  const idx = sel.lastIndexOf("|");
-  return [sel.slice(0, idx), parseInt(sel.slice(idx + 1))];
-}
-function splitLabel(cls: string, part: number) { return `${cls} — ${PART_LABELS[part]}`; }
-
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-type CrewMember   = { name: string; phone: string; note?: string };
-type ExtraTeacher = { role: string; name: string; phone: string; note?: string };
-
-type Bus = {
-  id: string;
-  classSelections: string[];
-  crew: CrewMember[];
-  extraTeachers: ExtraTeacher[];
-};
-
-type DayData = {
-  id: string;
-  label: string;
-  buses: Bus[];
-  actual?: Record<string, string>;
-  splits?: Record<string, string[]>;
-  splitStudents?: Record<string, Record<string, string[]>>;
-};
-
-type VavData = {
-  days:   DayData[];
-  actual: Record<string, string>;
-  splits: Record<string, string[]>;
-  splitStudents?: Record<string, Record<string, string[]>>;
-};
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function makeBus(): Bus {
   return {
@@ -93,116 +76,6 @@ function makeDay(n: number): DayData {
     actual: {},
     splits: {},
     splitStudents: {},
-  };
-}
-
-const DRIVER_IDX = CREW_ROLES.indexOf("נהג");
-
-function calcEscorts(bus: Bus): number {
-  const crewCount = (bus.crew ?? []).filter(
-    (c, i) => i !== DRIVER_IDX && Boolean(c?.name?.trim() || c?.phone?.trim())
-  ).length;
-  const extraCount = (bus.extraTeachers ?? []).filter(
-    (e) => e?.role !== "נהג" && Boolean(e?.name?.trim() || e?.phone?.trim())
-  ).length;
-  return crewCount + extraCount;
-}
-
-function cloneSplits(raw: unknown): Record<string, string[]> {
-  if (!raw || typeof raw !== "object") return {};
-  const result: Record<string, string[]> = {};
-  for (const [cls, arr] of Object.entries(raw as Record<string, unknown>)) {
-    if (Array.isArray(arr)) {
-      result[cls] = arr.map((v) => String(v ?? ""));
-    }
-  }
-  return result;
-}
-
-// Normalize splitStudents so that it stores objects with string keys { "0": [...], "1": [...] }
-// avoiding Firestore's error on nested arrays (arrays inside arrays are disallowed by Firestore)
-function normalizeSplitStudents(raw: unknown): Record<string, Record<string, string[]>> {
-  if (!raw || typeof raw !== "object") return {};
-  const result: Record<string, Record<string, string[]>> = {};
-
-  for (const [cls, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (!val) continue;
-    result[cls] = {};
-
-    if (Array.isArray(val)) {
-      // Legacy array-of-arrays format
-      val.forEach((arr, pi) => {
-        if (Array.isArray(arr)) {
-          result[cls][String(pi)] = arr.filter((x): x is string => typeof x === "string");
-        }
-      });
-    } else if (typeof val === "object") {
-      // Map format { "0": [...], "1": [...] }
-      for (const [partIdxStr, arr] of Object.entries(val as Record<string, unknown>)) {
-        if (Array.isArray(arr)) {
-          result[cls][partIdxStr] = arr.filter((x): x is string => typeof x === "string");
-        }
-      }
-    }
-  }
-
-  return result;
-}
-
-// Migrate legacy flat `buses` array and top-level `splits` to per-day structure
-function migrateData(raw: Record<string, unknown>): VavData {
-  const fallbackSplits = cloneSplits(raw.splits);
-  const fallbackSplitStudents = normalizeSplitStudents(raw.splitStudents);
-  const fallbackActual = (raw.actual as Record<string, string>) ?? {};
-
-  if (Array.isArray(raw.days) && raw.days.length > 0) {
-    const days = (raw.days as DayData[]).map((d) => ({
-      ...d,
-      buses: (d.buses ?? []).map((b: Bus) => ({
-        ...b,
-        crew:            CREW_ROLES.map((_, ri) => b.crew?.[ri] ?? { name: "", phone: "" }),
-        extraTeachers:   b.extraTeachers   ?? [],
-        classSelections: b.classSelections ?? ["", "", "", ""],
-      })),
-      actual: d.actual ? { ...d.actual } : { ...fallbackActual },
-      splits: d.splits ? cloneSplits(d.splits) : cloneSplits(fallbackSplits),
-      splitStudents: d.splitStudents
-        ? normalizeSplitStudents(d.splitStudents)
-        : normalizeSplitStudents(fallbackSplitStudents),
-    }));
-
-    return {
-      days,
-      actual: days[0]?.actual ?? fallbackActual,
-      splits: days[0]?.splits ?? fallbackSplits,
-      splitStudents: days[0]?.splitStudents ?? fallbackSplitStudents,
-    };
-  }
-
-  // Legacy: flat buses array → wrap in יום 1
-  const legacyBuses = Array.isArray(raw.buses)
-    ? (raw.buses as Bus[]).map((b) => ({
-        ...b,
-        crew:            b.crew            ?? CREW_ROLES.map(() => ({ name: "", phone: "" })),
-        extraTeachers:   b.extraTeachers   ?? [],
-        classSelections: b.classSelections ?? ["", "", "", ""],
-      }))
-    : [];
-
-  return {
-    days: [
-      {
-        id: crypto.randomUUID(),
-        label: "יום 1",
-        buses: legacyBuses,
-        actual: { ...fallbackActual },
-        splits: cloneSplits(fallbackSplits),
-        splitStudents: normalizeSplitStudents(fallbackSplitStudents),
-      },
-    ],
-    actual: fallbackActual,
-    splits: fallbackSplits,
-    splitStudents: fallbackSplitStudents,
   };
 }
 
@@ -802,69 +675,8 @@ export function AppendixVavClient() {
     return result;
   }
 
-  // Returns all students assigned to a bus (both full classes and split class parts), sorted alphabetically
-  function getBusAllStudents(day: DayData, bus: Bus): { student: Student; groupLabel: string }[] {
-    const result: { student: Student; groupLabel: string }[] = [];
-    const seen = new Set<string>();
-    const daySplitStudents = getDaySplitStudents(day);
-
-    bus.classSelections.filter(Boolean).forEach((sel) => {
-      if (isSplitSel(sel)) {
-        const [cls, part] = parseSplit(sel);
-        const label = splitLabel(cls, part);
-        const studentIds = daySplitStudents[cls]?.[part] ?? daySplitStudents[cls]?.[String(part)] ?? [];
-        const partStudents = (studentIds
-          .map((id) => goingStudents.find((s) => s.id === id))
-          .filter(Boolean) as Student[])
-          .sort((a, b) => {
-            const l = (a.lastName || "").localeCompare(b.lastName || "", "he");
-            return l !== 0 ? l : (a.firstName || "").localeCompare(b.firstName || "", "he");
-          });
-        partStudents.forEach((st) => {
-          if (!seen.has(st.id)) {
-            seen.add(st.id);
-            result.push({ student: st, groupLabel: label });
-          }
-        });
-      } else {
-        const clsStudents = goingStudents
-          .filter((s) => s.class === sel)
-          .sort((a, b) => {
-            const l = (a.lastName || "").localeCompare(b.lastName || "", "he");
-            return l !== 0 ? l : (a.firstName || "").localeCompare(b.firstName || "", "he");
-          });
-        clsStudents.forEach((st) => {
-          if (!seen.has(st.id)) {
-            seen.add(st.id);
-            result.push({ student: st, groupLabel: sel });
-          }
-        });
-      }
-    });
-
-    return result;
-  }
-
-  function getBusCrewMembers(bus: Bus): { role: string; name: string; phone: string; note: string }[] {
-    const list: { role: string; name: string; phone: string; note: string }[] = [];
-    CREW_ROLES.forEach((role, ri) => {
-      const c = bus.crew?.[ri];
-      const name = (c?.name ?? "").trim();
-      const phone = (c?.phone ?? "").trim();
-      const note = (c?.note ?? "").trim();
-      if (name || phone || note) {
-        list.push({ role, name: name || "—", phone, note });
-      }
-    });
-    (bus.extraTeachers ?? []).forEach((et) => {
-      const name = (et.name ?? "").trim();
-      const phone = (et.phone ?? "").trim();
-      const note = (et.note ?? "").trim();
-      if (name || phone || note) {
-        list.push({ role: (et.role ?? "מלווה נוסף").trim(), name: name || "—", phone, note });
-      }
-    });
-    return list;
+  function getBusAllStudents(day: DayData, bus: Bus) {
+    return busStudents(bus, getDaySplitStudents(day), goingStudents);
   }
 
   function buildBusRosterHTML(day: DayData, bus: Bus, busIdx: number): string {
@@ -1006,14 +818,7 @@ export function AppendixVavClient() {
   const classNames = Object.keys(plannedByClass).sort((a, b) => a.localeCompare(b, "he"));
 
   function busStudentCount(day: DayData, bus: Bus): number {
-    const daySplits = getDaySplits(day);
-    return bus.classSelections.filter(Boolean).reduce((sum, sel) => {
-      if (isSplitSel(sel)) {
-        const [cls, part] = parseSplit(sel);
-        return sum + (parseInt(daySplits[cls]?.[part] ?? "0") || 0);
-      }
-      return sum + (plannedByClass[sel] ?? 0);
-    }, 0);
+    return countBusStudents(bus, getDaySplits(day), plannedByClass);
   }
 
   function dayTotals(day: DayData) {

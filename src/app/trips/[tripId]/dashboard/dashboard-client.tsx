@@ -10,6 +10,7 @@ import { useParents } from "@/hooks/use-parents";
 import { subscribeToAllAppendices } from "@/lib/firestore/appendix";
 import { subscribeToPendingUpdates } from "@/lib/firestore/pending-updates";
 import { PrintTripButton } from "./print-trip-button";
+import { TeacherToolCard } from "./teacher-tool-card";
 import type { PendingUpdate } from "@/lib/types";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -189,6 +190,12 @@ export function DashboardClient() {
           subColor={days !== null && days <= 14 ? "warn" : "muted"}
         />
       </div>
+
+      <TeacherToolCard
+        tripId={tripId}
+        tripName={trip?.name ?? ""}
+        classes={Object.keys(byClass).filter(Boolean).sort((a, b) => a.localeCompare(b, "he"))}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
 
