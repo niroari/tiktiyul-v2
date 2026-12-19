@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { arrayRemove, arrayUnion } from "firebase/firestore";
-import { saveAppendix, subscribeToAppendix } from "@/lib/firestore/appendix";
+import { arrayRemove, arrayUnion, deleteField } from "firebase/firestore";
+import { getAppendix, saveAppendix, subscribeToAppendix } from "@/lib/firestore/appendix";
 import { useParents } from "@/hooks/use-parents";
 import { useStudents } from "@/hooks/use-students";
 import { useTrip } from "@/hooks/use-trip";
-import type { StaffMember, WalkingGroup } from "@/lib/types";
+import type { StaffMember, WalkingGroup, WalkingGuide } from "@/lib/types";
+import { extractVavGuides, normalizeName } from "@/lib/vav";
 import { AppendixActions, esc } from "@/components/appendix-actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,12 +18,13 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { GuidesSection, type Guide } from "./walking-guides";
 
 const DOC_ID = "walking-groups";
 
 type Walker = {
   id: string;
-  kind: "staff" | "parent";
+  kind: "staff" | "parent" | "guide";
   name: string;
   detail: string;
   phone: string;
@@ -30,29 +32,49 @@ type Walker = {
 
 type Groups = Record<string, Partial<WalkingGroup>>;
 
+// A table row: one class, or several classes that walk together and share everyone.
+type Row = { label: string; classes: string[] };
+
+const ID_FIELD = { staff: "staffIds", parent: "parentIds", guide: "guideIds" } as const;
+const KIND_TAG = { staff: "", parent: "הורה", guide: "מדריך" } as const;
+const SAVE_ERROR = "השמירה נכשלה. בדקו את החיבור ונסו שוב.";
+
 function isInGroup(group: Partial<WalkingGroup> | undefined, walker: Walker) {
-  const ids = walker.kind === "staff" ? group?.staffIds : group?.parentIds;
-  return ids?.includes(walker.id) ?? false;
+  return group?.[ID_FIELD[walker.kind]]?.includes(walker.id) ?? false;
+}
+
+function isInRow(groups: Groups, row: Row, walker: Walker) {
+  return row.classes.some((c) => isInGroup(groups[c], walker));
+}
+
+function buildRows(classes: string[], joined: Record<string, string>): Row[] {
+  const byGroup = new Map<string, string[]>();
+  for (const c of classes) {
+    const key = joined[c] ? `group:${joined[c]}` : `class:${c}`;
+    byGroup.set(key, [...(byGroup.get(key) ?? []), c]);
+  }
+  return [...byGroup.values()].map((list) => ({ label: list.join(" + "), classes: list }));
 }
 
 // ─── Picker dialog ───────────────────────────────────────────────────────────
 
 type PickerProps = {
-  className: string;
-  classes: string[];
+  row: Row;
+  rows: Row[];
   walkers: Walker[];
   groups: Groups;
   error: string;
-  onToggle: (className: string, walker: Walker) => void;
+  onToggle: (row: Row, walker: Walker) => void;
   onClose: () => void;
 };
 
-function WalkerPicker({ className, classes, walkers, groups, error, onToggle, onClose }: PickerProps) {
+function WalkerPicker({ row, rows, walkers, groups, error, onToggle, onClose }: PickerProps) {
   const [search, setSearch] = useState("");
   const query = search.trim();
   const matches = walkers.filter((w) => `${w.name} ${w.detail}`.includes(query));
   const sections = [
     { title: "צוות", items: matches.filter((w) => w.kind === "staff") },
+    { title: "מדריכים", items: matches.filter((w) => w.kind === "guide") },
     { title: "הורים מלווים", items: matches.filter((w) => w.kind === "parent") },
   ].filter((s) => s.items.length > 0);
 
@@ -60,7 +82,7 @@ function WalkerPicker({ className, classes, walkers, groups, error, onToggle, on
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="sm:max-w-sm" dir="rtl" showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle>מי הולכים עם {className}?</DialogTitle>
+          <DialogTitle>מי הולכים עם {row.label}?</DialogTitle>
         </DialogHeader>
 
         <Input
@@ -75,7 +97,7 @@ function WalkerPicker({ className, classes, walkers, groups, error, onToggle, on
         <div className="max-h-[50vh] overflow-y-auto space-y-3">
           {sections.length === 0 && (
             <p className="py-6 text-center text-sm text-muted-foreground">
-              {walkers.length === 0 ? "אין עדיין אנשי צוות או הורים מלווים" : "לא נמצאו תוצאות"}
+              {walkers.length === 0 ? "אין עדיין אנשי צוות, מדריכים או הורים מלווים" : "לא נמצאו תוצאות"}
             </p>
           )}
           {sections.map((section) => (
@@ -83,17 +105,15 @@ function WalkerPicker({ className, classes, walkers, groups, error, onToggle, on
               <p className="px-2 pb-1 text-xs font-semibold text-muted-foreground">{section.title}</p>
               <ul>
                 {section.items.map((walker) => {
-                  const otherClasses = classes.filter(
-                    (c) => c !== className && isInGroup(groups[c], walker)
-                  );
+                  const otherRows = rows.filter((r) => r !== row && isInRow(groups, r, walker));
                   return (
-                    <li key={walker.id}>
+                    <li key={`${walker.kind}-${walker.id}`}>
                       <label className="flex items-center gap-3 px-2 py-2 rounded-[var(--radius-sm)] cursor-pointer hover:bg-muted transition-colors">
                         <input
                           type="checkbox"
                           className="w-4 h-4 accent-primary flex-shrink-0"
-                          checked={isInGroup(groups[className], walker)}
-                          onChange={() => onToggle(className, walker)}
+                          checked={isInRow(groups, row, walker)}
+                          onChange={() => onToggle(row, walker)}
                         />
                         <span className="min-w-0 flex-1">
                           <span className="block text-sm font-medium text-foreground">{walker.name}</span>
@@ -101,8 +121,8 @@ function WalkerPicker({ className, classes, walkers, groups, error, onToggle, on
                             <span className="block text-xs text-muted-foreground">{walker.detail}</span>
                           )}
                         </span>
-                        {otherClasses.length > 0 && (
-                          <span className="text-xs text-muted-foreground">גם עם {otherClasses.join(", ")}</span>
+                        {otherRows.length > 0 && (
+                          <span className="text-xs text-muted-foreground">גם עם {otherRows.map((r) => r.label).join(", ")}</span>
                         )}
                       </label>
                     </li>
@@ -112,6 +132,68 @@ function WalkerPicker({ className, classes, walkers, groups, error, onToggle, on
             </div>
           ))}
         </div>
+
+        <DialogFooter>
+          <Button onClick={onClose}>סיום</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─── Classes that walk together ──────────────────────────────────────────────
+
+type JoinDialogProps = {
+  className: string;
+  rows: Row[];
+  error: string;
+  onJoin: (row: Row, other: Row) => void;
+  onSeparate: (row: Row, className: string) => void;
+  onClose: () => void;
+};
+
+function JoinDialog({ className, rows, error, onJoin, onSeparate, onClose }: JoinDialogProps) {
+  const row = rows.find((r) => r.classes.includes(className));
+  if (!row) return null;
+  const options = rows
+    .flatMap((r) => r.classes.map((name) => ({ name, row: r })))
+    .filter((o) => o.name !== className)
+    .sort((a, b) => a.name.localeCompare(b.name, "he"));
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="sm:max-w-sm" dir="rtl" showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>עם מי הולכת {className}?</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground">
+          כיתות שהולכות ביחד מופיעות בשורה אחת, והמלווים של כולן משותפים.
+        </p>
+
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+
+        <ul className="max-h-[50vh] overflow-y-auto">
+          {options.map((option) => {
+            const together = option.row === row;
+            const partners = together ? [] : option.row.classes.filter((c) => c !== option.name);
+            return (
+              <li key={option.name}>
+                <label className="flex items-center gap-3 px-2 py-2 rounded-[var(--radius-sm)] cursor-pointer hover:bg-muted transition-colors">
+                  <input
+                    type="checkbox"
+                    className="w-4 h-4 accent-primary flex-shrink-0"
+                    checked={together}
+                    onChange={() => (together ? onSeparate(row, option.name) : onJoin(row, option.row))}
+                  />
+                  <span className="flex-1 text-sm font-medium text-foreground">{option.name}</span>
+                  {partners.length > 0 && (
+                    <span className="text-xs text-muted-foreground">ביחד עם {partners.join(", ")}</span>
+                  )}
+                </label>
+              </li>
+            );
+          })}
+        </ul>
 
         <DialogFooter>
           <Button onClick={onClose}>סיום</Button>
@@ -135,13 +217,20 @@ export function WalkingGroupsCard({ tripId, staff, staffLoading }: CardProps) {
   const { parents, loading: parentsLoading } = useParents(tripId);
 
   const [groups, setGroups] = useState<Groups>({});
+  const [guideMap, setGuideMap] = useState<Record<string, WalkingGuide>>({});
+  const [joined, setJoined] = useState<Record<string, string>>({});
   const [groupsLoading, setGroupsLoading] = useState(true);
   const [pickerClass, setPickerClass] = useState<string | null>(null);
+  const [joinClass, setJoinClass] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [guideNotice, setGuideNotice] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
     return subscribeToAppendix(tripId, DOC_ID, (data) => {
       setGroups((data?.groups as Groups | undefined) ?? {});
+      setGuideMap((data?.guides as Record<string, WalkingGuide> | undefined) ?? {});
+      setJoined((data?.joined as Record<string, string> | undefined) ?? {});
       setGroupsLoading(false);
     });
   }, [tripId]);
@@ -156,9 +245,19 @@ export function WalkingGroupsCard({ tripId, staff, staffLoading }: CardProps) {
     : (trip?.classes ?? []).map((c) => c.name);
   const classes = [...new Set(classNames.filter(Boolean))].sort((a, b) => a.localeCompare(b, "he"));
 
+  const rows = buildRows(classes, joined);
+  const pickerRow = rows.find((r) => pickerClass && r.classes.includes(pickerClass));
+
+  const guides: Guide[] = Object.entries(guideMap)
+    .map(([id, g]) => ({ id, name: g.name, phone: g.phone }))
+    .sort((a, b) => a.name.localeCompare(b.name, "he"));
+
   const walkers: Walker[] = [
     ...staff.map((s): Walker => ({
       id: s.id, kind: "staff", name: s.name, detail: s.role, phone: s.phone,
+    })),
+    ...guides.map((g): Walker => ({
+      id: g.id, kind: "guide", name: g.name, detail: "מדריך", phone: g.phone,
     })),
     ...parents.map((p): Walker => ({
       id: p.id,
@@ -169,43 +268,137 @@ export function WalkingGroupsCard({ tripId, staff, staffLoading }: CardProps) {
     })),
   ];
 
-  const unassignedStaff = walkers.filter(
-    (w) => w.kind === "staff" && !classes.some((c) => isInGroup(groups[c], w))
-  );
+  function unassigned(kind: Walker["kind"]) {
+    return walkers.filter((w) => w.kind === kind && !rows.some((r) => isInRow(groups, r, w)));
+  }
+  const unassignedLists = [
+    { title: "צוות שעדיין לא שובץ:", people: unassigned("staff") },
+    { title: "מדריכים שעדיין לא שובצו:", people: unassigned("guide") },
+  ].filter((l) => l.people.length > 0);
 
-  function studentCount(className: string) {
-    return studentsHaveClasses
+  function studentCount(row: Row) {
+    return row.classes.reduce((sum, className) => sum + (studentsHaveClasses
       ? going.filter((s) => s.class === className).length
-      : trip?.classes.find((c) => c.name === className)?.studentCount ?? 0;
+      : trip?.classes.find((c) => c.name === className)?.studentCount ?? 0), 0);
   }
 
-  function walkersOf(className: string) {
-    return walkers.filter((w) => isInGroup(groups[className], w));
+  function walkersOf(row: Row) {
+    return walkers.filter((w) => isInRow(groups, row, w));
   }
 
-  // Writes only this person in this class, so simultaneous editors don't overwrite each other.
-  async function toggle(className: string, walker: Walker) {
+  // Each change writes only the entries it touches, so simultaneous editors don't overwrite each other.
+  async function save(change: Record<string, unknown>) {
     setError("");
-    const field = walker.kind === "staff" ? "staffIds" : "parentIds";
-    const change = isInGroup(groups[className], walker) ? arrayRemove(walker.id) : arrayUnion(walker.id);
     try {
-      await saveAppendix(tripId, DOC_ID, { groups: { [className]: { [field]: change } } });
+      await saveAppendix(tripId, DOC_ID, change);
+      return true;
     } catch (err) {
       console.error("Failed to save walking groups", err);
-      setError("השמירה נכשלה. בדקו את החיבור ונסו שוב.");
+      setError(SAVE_ERROR);
+      return false;
+    }
+  }
+
+  function toggle(row: Row, walker: Walker) {
+    const change = isInRow(groups, row, walker) ? arrayRemove(walker.id) : arrayUnion(walker.id);
+    return save({
+      groups: Object.fromEntries(row.classes.map((c) => [c, { [ID_FIELD[walker.kind]]: change }])),
+    });
+  }
+
+  // Everyone is written to every class, so separating later loses nobody.
+  function join(row: Row, other: Row) {
+    const all = [...row.classes, ...other.classes];
+    const together = walkersOf({ label: "", classes: all });
+    const shared: Record<string, unknown> = {};
+    for (const kind of ["staff", "parent", "guide"] as const) {
+      const ids = together.filter((w) => w.kind === kind).map((w) => w.id);
+      if (ids.length > 0) shared[ID_FIELD[kind]] = arrayUnion(...ids);
+    }
+    const groupId = crypto.randomUUID();
+    return save({
+      joined: Object.fromEntries(all.map((c) => [c, groupId])),
+      // An empty map would overwrite what is stored instead of merging into it.
+      ...(Object.keys(shared).length > 0 && { groups: Object.fromEntries(all.map((c) => [c, shared])) }),
+    });
+  }
+
+  function separate(row: Row, className?: string) {
+    // Taking one class out of a pair leaves no group, so both are released.
+    const released = className && row.classes.length > 2 ? [className] : row.classes;
+    return save({ joined: Object.fromEntries(released.map((c) => [c, deleteField()])) });
+  }
+
+  function saveGuide(id: string | null, data: WalkingGuide) {
+    setGuideNotice("");
+    return save({ guides: { [id ?? crypto.randomUUID()]: data } });
+  }
+
+  function deleteGuide(guide: Guide) {
+    if (!confirm(`למחוק את ${guide.name} מרשימת המדריכים ומהכיתות?`)) return;
+    setGuideNotice("");
+    const assignedTo = Object.keys(groups).filter((c) => groups[c]?.guideIds?.includes(guide.id));
+    void save({
+      guides: { [guide.id]: deleteField() },
+      // An empty map would overwrite all the groups instead of merging into them.
+      ...(assignedTo.length > 0 && {
+        groups: Object.fromEntries(assignedTo.map((c) => [c, { guideIds: arrayRemove(guide.id) }])),
+      }),
+    });
+  }
+
+  async function importGuides() {
+    setError("");
+    setGuideNotice("");
+    setImporting(true);
+    try {
+      const found = extractVavGuides(await getAppendix(tripId, "vav"));
+      if (found.length === 0) {
+        setGuideNotice("לא נמצאו מדריכים בטבלת השליטה.");
+        return;
+      }
+      const changes: Record<string, WalkingGuide> = {};
+      let added = 0;
+      let updated = 0;
+      for (const guide of found) {
+        const known = guides.find((g) => normalizeName(g.name) === guide.name);
+        if (!known) {
+          changes[crypto.randomUUID()] = guide;
+          added++;
+        } else if (!known.phone && guide.phone) {
+          changes[known.id] = { name: known.name, phone: guide.phone };
+          updated++;
+        }
+      }
+      if (added + updated === 0) {
+        setGuideNotice("כל המדריכים מטבלת השליטה כבר ברשימה.");
+        return;
+      }
+      if (await save({ guides: changes })) {
+        setGuideNotice([
+          added > 0 && `נוספו מטבלת השליטה: ${added}.`,
+          updated > 0 && `הושלמו טלפונים: ${updated}.`,
+        ].filter(Boolean).join(" "));
+      }
+    } catch (err) {
+      console.error("Failed to import guides", err);
+      setError("הייבוא נכשל. בדקו את החיבור ונסו שוב.");
+    } finally {
+      setImporting(false);
     }
   }
 
   function getHTML() {
-    const rows = classes.map((className) => {
-      const people = walkersOf(className).map((w) => `
-        <div>${esc(w.name)}${w.kind === "parent" ? " (הורה)" : ""}${
-          w.phone ? ` · <span dir="ltr" style="display:inline-block">${esc(w.phone)}</span>` : ""
-        }</div>`).join("");
+    const rowsHTML = rows.map((row) => {
+      const people = walkersOf(row).map((w) => `
+        <div style="display:inline-block;width:32%;vertical-align:top;box-sizing:border-box;padding:3px 0 3px 8px;page-break-inside:avoid;break-inside:avoid">
+          <div>${esc(w.name)}${KIND_TAG[w.kind] ? ` (${KIND_TAG[w.kind]})` : ""}</div>
+          ${w.phone ? `<div style="font-size:0.85em;color:#666"><span dir="ltr" style="display:inline-block">${esc(w.phone)}</span></div>` : ""}
+        </div>`).join("");
       return `
         <tr style="page-break-inside:avoid;break-inside:avoid">
-          <td style="font-weight:bold">${esc(className)}</td>
-          <td style="text-align:center"><span dir="ltr">${studentCount(className)}</span></td>
+          <td style="font-weight:bold">${esc(row.label)}</td>
+          <td style="text-align:center"><span dir="ltr">${studentCount(row)}</span></td>
           <td>${people || "—"}</td>
         </tr>`;
     }).join("");
@@ -221,7 +414,7 @@ export function WalkingGroupsCard({ tripId, staff, staffLoading }: CardProps) {
           <th style="width:14%;text-align:center">תלמידים</th>
           <th>הולכים עם הכיתה</th>
         </tr></thead>
-        <tbody>${rows}</tbody>
+        <tbody>${rowsHTML}</tbody>
       </table>`;
   }
 
@@ -232,7 +425,18 @@ export function WalkingGroupsCard({ tripId, staff, staffLoading }: CardProps) {
         <p className="text-sm text-muted-foreground mt-0.5">מי הולכים עם כל כיתה</p>
       </div>
 
-      {error && !pickerClass && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
+      {error && !pickerRow && !joinClass && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
+
+      {!groupsLoading && (
+        <GuidesSection
+          guides={guides}
+          importing={importing}
+          notice={guideNotice}
+          onImport={importGuides}
+          onSave={saveGuide}
+          onDelete={deleteGuide}
+        />
+      )}
 
       <div className="bg-card rounded-[var(--radius)] border border-border shadow-[var(--shadow-card)] overflow-hidden">
         {loading ? (
@@ -250,15 +454,35 @@ export function WalkingGroupsCard({ tripId, staff, staffLoading }: CardProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {classes.map((className) => {
-                const assigned = walkersOf(className);
+              {rows.map((row) => {
+                const assigned = walkersOf(row);
                 return (
-                  <tr key={className}>
+                  <tr key={row.classes[0]}>
                     <th scope="row" className="px-4 py-3 text-right align-top font-normal">
-                      <span className="block font-medium text-foreground">{className}</span>
+                      <span className="block font-medium text-foreground">{row.label}</span>
                       <span className="block text-xs text-muted-foreground mt-0.5">
-                        <span dir="ltr" className="inline-block">{studentCount(className)}</span> תלמידים
+                        <span dir="ltr" className="inline-block">{studentCount(row)}</span> תלמידים
                       </span>
+                      {classes.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => { setError(""); setJoinClass(row.classes[0]); }}
+                          aria-label={`הגדר עם מי הולכת ${row.label}`}
+                          className="mt-1 block text-xs text-primary hover:underline"
+                        >
+                          {row.classes.length > 1 ? "שנה כיתות" : "הולכת עם…"}
+                        </button>
+                      )}
+                      {row.classes.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => separate(row)}
+                          aria-label={`הפרד את ${row.label}`}
+                          className="mt-1 block text-xs text-muted-foreground hover:text-destructive"
+                        >
+                          הפרד
+                        </button>
+                      )}
                     </th>
                     <td className="px-4 py-3 align-top">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -272,11 +496,11 @@ export function WalkingGroupsCard({ tripId, staff, staffLoading }: CardProps) {
                             className="inline-flex items-center gap-1 rounded-full bg-muted py-1 pr-2.5 pl-1 text-xs text-foreground"
                           >
                             {w.name}
-                            {w.kind === "parent" && <span className="text-muted-foreground">הורה</span>}
+                            {KIND_TAG[w.kind] && <span className="text-muted-foreground">{KIND_TAG[w.kind]}</span>}
                             <button
                               type="button"
-                              onClick={() => toggle(className, w)}
-                              aria-label={`הסר את ${w.name} מ${className}`}
+                              onClick={() => toggle(row, w)}
+                              aria-label={`הסר את ${w.name} מ${row.label}`}
                               className="w-5 h-5 rounded-full text-muted-foreground hover:text-destructive transition-colors"
                             >
                               ×
@@ -285,8 +509,8 @@ export function WalkingGroupsCard({ tripId, staff, staffLoading }: CardProps) {
                         ))}
                         <button
                           type="button"
-                          onClick={() => { setError(""); setPickerClass(className); }}
-                          aria-label={`הוסף מלווים ל${className}`}
+                          onClick={() => { setError(""); setPickerClass(row.classes[0]); }}
+                          aria-label={`הוסף מלווים ל${row.label}`}
                           className="rounded-full border border-dashed border-border px-2.5 py-1 text-xs text-primary hover:bg-muted transition-colors"
                         >
                           + הוסף
@@ -303,20 +527,31 @@ export function WalkingGroupsCard({ tripId, staff, staffLoading }: CardProps) {
 
       {!loading && classes.length > 0 && (
         <>
-          {unassignedStaff.length > 0 && (
-            <p className="mt-3 text-sm text-muted-foreground">
-              <span className="font-medium text-foreground">צוות שעדיין לא שובץ:</span>{" "}
-              {unassignedStaff.map((w) => w.name).join(", ")}
+          {unassignedLists.map((list) => (
+            <p key={list.title} className="mt-3 text-sm text-muted-foreground">
+              <span className="font-medium text-foreground">{list.title}</span>{" "}
+              {list.people.map((w) => w.name).join(", ")}
             </p>
-          )}
+          ))}
           <AppendixActions title="חלוקת הליכה במסלולים" getHTML={getHTML} />
         </>
       )}
 
-      {pickerClass && (
+      {joinClass && (
+        <JoinDialog
+          className={joinClass}
+          rows={rows}
+          error={error}
+          onJoin={join}
+          onSeparate={separate}
+          onClose={() => setJoinClass(null)}
+        />
+      )}
+
+      {pickerRow && (
         <WalkerPicker
-          className={pickerClass}
-          classes={classes}
+          row={pickerRow}
+          rows={rows}
           walkers={walkers}
           groups={groups}
           error={error}

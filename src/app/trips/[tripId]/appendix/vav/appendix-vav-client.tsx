@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { AppendixActions, printHTML, sharePDF, esc } from "@/components/appendix-actions";
 import { MessageDraftField, openWhatsApp, type MessageDrafts } from "@/components/message-editor";
-import type { Student } from "@/lib/types";
+import type { Student, WalkingGroup, WalkingGuide } from "@/lib/types";
 import {
   CREW_ROLES,
   PART_LABELS,
@@ -31,6 +31,7 @@ import {
   busStudents,
   countBusStudents,
   getBusCrewMembers,
+  placeGuidesOnBuses,
   type ControlBus as Bus,
   type ControlDay as DayData,
   type ControlData as VavData,
@@ -100,6 +101,8 @@ export function AppendixVavClient() {
   const [copiedPartKey, setCopiedPartKey] = useState<string | null>(null);
   const [topPdfLoading, setTopPdfLoading] = useState(false);
   const [busRosterPdfLoadingId, setBusRosterPdfLoadingId] = useState<string | null>(null);
+
+  const [walkingGuides, setWalkingGuides] = useState<(WalkingGuide & { classes: string[] })[]>([]);
 
   const classControlRef = useRef<HTMLDivElement>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -181,6 +184,22 @@ export function AppendixVavClient() {
     };
   }, [tripId]);
 
+  // Guides assigned to classes in the walking groups table (staff page)
+  useEffect(() => {
+    return subscribeToAppendix(tripId, "walking-groups", (raw) => {
+      const guides = (raw?.guides ?? {}) as Record<string, WalkingGuide>;
+      const groups = Object.entries((raw?.groups ?? {}) as Record<string, Partial<WalkingGroup>>);
+      setWalkingGuides(
+        Object.entries(guides)
+          .map(([id, guide]) => ({
+            ...guide,
+            classes: groups.filter(([, g]) => g.guideIds?.includes(id)).map(([cls]) => cls),
+          }))
+          .filter((g) => g.classes.length > 0)
+      );
+    });
+  }, [tripId]);
+
   // ── Save ───────────────────────────────────────────────────────────────────
 
   function save(updated: VavData, immediate = false) {
@@ -225,6 +244,16 @@ export function AppendixVavClient() {
   function updateDay(dayId: string, updater: (day: DayData) => DayData, immediate = false) {
     const days = data.days.map((d) => (d.id === dayId ? updater(d) : d));
     update({ ...data, days }, immediate);
+  }
+
+  function importWalkingGuides() {
+    const { days, added } = placeGuidesOnBuses(data.days, walkingGuides);
+    if (added === 0) {
+      alert("אין מדריכים להוסיף: הם כבר רשומים בטבלה, או שהכיתות שלהם עוד לא שובצו לאוטובוס.");
+      return;
+    }
+    if (!confirm(`יתווספו ${added} שיבוצי מדריכים לאוטובוסים, לפי הכיתות שלהם בחלוקת ההליכה. מי שכבר רשום לא ישתנה. להמשיך?`)) return;
+    update({ ...data, days }, true);
   }
 
   // ── Day mutations ──────────────────────────────────────────────────────────
@@ -1154,6 +1183,11 @@ export function AppendixVavClient() {
             )}
             {topPdfLoading ? "מכין PDF..." : "שתף PDF"}
           </Button>
+          {walkingGuides.length > 0 && data.days.length > 0 && (
+            <Button variant="outline" size="sm" type="button" onClick={importWalkingGuides}>
+              ייבא מדריכים מחלוקת ההליכה
+            </Button>
+          )}
           {data.days.length > 1 && (
             <button
               onClick={allCollapsed ? expandAll : collapseAll}

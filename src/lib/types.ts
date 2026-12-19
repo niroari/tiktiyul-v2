@@ -61,7 +61,11 @@ export type StaffMember = {
 export type WalkingGroup = {
   staffIds: string[];
   parentIds: string[];
+  guideIds: string[];
 };
+
+// Guides from the guiding company. Kept apart from staff, so they don't get rooms.
+export type WalkingGuide = { name: string; phone: string };
 
 // ─── Parent ───────────────────────────────────────────────────────────────────
 

@@ -309,3 +309,76 @@ export function getBusCrewMembers(bus: ControlBus): { role: string; name: string
   });
   return list;
 }
+
+// ─── Guides (shared with the walking groups table on the staff page) ──────────
+
+const GUIDE_ROLE = "מדריך";
+export const GUIDE_IDX = CREW_ROLES.indexOf(GUIDE_ROLE);
+
+export function normalizeName(name: string | undefined): string {
+  return (name ?? "").trim().replace(/\s+/g, " ");
+}
+
+/** Every guide named in the control table, on any day and bus, once per name. */
+export function extractVavGuides(raw: Record<string, unknown> | null): { name: string; phone: string }[] {
+  if (!raw) return [];
+  const byName = new Map<string, { name: string; phone: string }>();
+  for (const day of migrateData(raw).days) {
+    for (const bus of day.buses) {
+      const people = [
+        bus.crew[GUIDE_IDX],
+        ...bus.extraTeachers.filter((e) => e.role?.trim().startsWith(GUIDE_ROLE)),
+      ];
+      for (const person of people) {
+        const name = normalizeName(person?.name);
+        if (!name) continue;
+        const phone = (person?.phone ?? "").trim();
+        const known = byName.get(name);
+        if (!known) byName.set(name, { name, phone });
+        else if (!known.phone) known.phone = phone;
+      }
+    }
+  }
+  return [...byName.values()];
+}
+
+/**
+ * Puts each guide on a bus that carries one of their classes, on every day.
+ * Never replaces anyone: a taken guide row gets an extra crew line instead,
+ * and a guide already listed on a day is left where they are.
+ */
+export function placeGuidesOnBuses(
+  days: ControlDay[],
+  guides: { name: string; phone: string; classes: string[] }[]
+): { days: ControlDay[]; added: number } {
+  let added = 0;
+  const nextDays = days.map((day) => {
+    const buses = [...day.buses];
+    const listed = new Set(
+      buses.flatMap((b) => [...b.crew, ...b.extraTeachers].map((p) => normalizeName(p?.name)))
+    );
+    const rowIsFree = (b: ControlBus) =>
+      !b.crew[GUIDE_IDX]?.name?.trim() && !b.crew[GUIDE_IDX]?.phone?.trim();
+
+    for (const guide of guides) {
+      const name = normalizeName(guide.name);
+      if (!name || listed.has(name)) continue;
+      const matching = buses.filter((b) =>
+        b.classSelections.some((sel) => guide.classes.includes(isSplitSel(sel) ? parseSplit(sel)[0] : sel))
+      );
+      const bus = matching.find(rowIsFree) ?? matching[0];
+      if (!bus) continue;
+
+      buses[buses.indexOf(bus)] = rowIsFree(bus)
+        ? { ...bus, crew: bus.crew.map((c, i) => (i === GUIDE_IDX ? { ...c, name, phone: guide.phone } : c)) }
+        : {
+            ...bus,
+            extraTeachers: [...bus.extraTeachers, { role: GUIDE_ROLE, name, phone: guide.phone, note: "" }],
+          };
+      listed.add(name);
+      added++;
+    }
+    return { ...day, buses };
+  });
+  return { days: nextDays, added };
+}
