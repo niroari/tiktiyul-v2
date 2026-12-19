@@ -1,8 +1,30 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+
+    // Same check as isMember in firestore.rules. A missing trip denies access.
+    // Needs the cross-service IAM role that `firebase deploy` offers to grant.
+    function isMember(tripId) {
+      let trip = firestore.get(/databases/(default)/documents/trips/$(tripId)).data;
+      return request.auth != null && (
+        trip.ownerUid == request.auth.uid ||
+        request.auth.uid in trip.collaborators
+      );
+    }
+
+    // A ceiling for all folders; each page enforces its own, stricter limit.
+    // The types follow ACCEPTED_EXTENSIONS in certificates-client.tsx. octet-stream is
+    // what the SDK sends when the browser doesn't know the type (e.g. HEIC on Windows).
+    function isAllowedFile() {
+      return request.resource.size <= 20 * 1024 * 1024 &&
+        request.resource.contentType.matches(
+          'image/.+|application/(pdf|msword|rtf|octet-stream|vnd[.]ms-.+|vnd[.]openxmlformats-officedocument[.].+)|text/(plain|rtf)'
+        );
+    }
+
     match /trips/{tripId}/{allPaths=**} {
-      allow read, write: if request.auth != null;
+      allow read, delete: if isMember(tripId);
+      allow create, update: if isAllowedFile() && isMember(tripId);
     }
   }
 }

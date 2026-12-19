@@ -8,6 +8,8 @@ import { useStudents } from "@/hooks/use-students";
 import { useTrip } from "@/hooks/use-trip";
 import { AppendixActions, esc } from "@/components/appendix-actions";
 
+const MAX_MB = 20;
+
 type MedRow = {
   id: string;
   studentId: string;
@@ -108,6 +110,12 @@ export function AppendixYodClient() {
 
     const ALLOWED_TYPES = ["application/pdf", "image/jpeg", "image/png"];
     if (!ALLOWED_TYPES.includes(file.type)) return;
+
+    // Check before deleting the old cert: storage.rules rejects larger files
+    if (file.size > MAX_MB * 1024 * 1024) {
+      alert(`הקובץ גדול מדי (${(file.size / 1024 / 1024).toFixed(1)} MB). המגבלה היא ${MAX_MB} MB.`);
+      return;
+    }
 
     // Delete old cert if exists
     if (row.certUrl) await deleteFileByUrl(row.certUrl);
