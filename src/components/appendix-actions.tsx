@@ -352,7 +352,9 @@ export async function sharePDF(innerHTML: string, title: string, options?: Print
     const file = new File([blob], `${safeFilename}.pdf`, { type: "application/pdf" });
 
     if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title });
+      // Files only: Safari shares `title` as a separate item, so "Copy" would put two items
+      // on the clipboard. The filename already carries the title.
+      await navigator.share({ files: [file] });
     } else {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
