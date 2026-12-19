@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { Menu } from "@base-ui/react/menu";
+import { FileSpreadsheet, FileText, Image as ImageIcon, LoaderCircle, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 /** Escape user-supplied text before inserting into HTML strings. */
@@ -254,11 +256,17 @@ export function printHTML(innerHTML: string, title: string, options?: PrintOptio
   });
 }
 
-// Renders the print HTML to a PDF and shares it via Web Share API (mobile) or downloads it (desktop).
+// Renders the print HTML to A4 page canvases, handing each one to `onPage` before rendering the next
+// so long documents never hold every canvas in memory (mobile Safari caps total canvas memory).
 // Uses a hidden same-origin iframe so the body element sits at (0,0) in its own document coordinate
 // space. foreignObjectRendering routes text through the browser's native SVG layout engine, which
 // correctly preserves spaces in Hebrew RTL text — html2canvas's own text renderer drops them.
-export async function sharePDF(innerHTML: string, title: string, options?: PrintOptions): Promise<void> {
+async function renderPages(
+  innerHTML: string,
+  title: string,
+  options: PrintOptions | undefined,
+  onPage: (canvas: HTMLCanvasElement, index: number) => void | Promise<void>,
+): Promise<void> {
   const iframe = document.createElement("iframe");
   iframe.style.cssText = "position:fixed;top:0;left:0;width:794px;height:1123px;border:none;visibility:hidden;";
   document.body.appendChild(iframe);
@@ -283,94 +291,322 @@ export async function sharePDF(innerHTML: string, title: string, options?: Print
     iframe.style.height = Math.max(1123, iDoc.body.scrollHeight + 80) + "px";
 
     const h2c = (await import("html2canvas-pro")).default;
-    const { jsPDF } = await import("jspdf");
-    const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
-    const pdfW = pdf.internal.pageSize.getWidth();
-    const pdfH = pdf.internal.pageSize.getHeight();
+    const capture = (el: HTMLElement) =>
+      h2c(el, { scale: 2, useCORS: true, backgroundColor: "#fff", foreignObjectRendering: true });
 
     const pageElements = options?.fitPages || options?.paginate
       ? Array.from(iDoc.querySelectorAll<HTMLElement>(".print-page"))
       : [];
 
     if (pageElements.length > 0) {
+      // foreignObject capture comes out blank for anything below the first page, so show one page at
+      // a time: each is then at the top of the document when captured
+      pageElements.forEach((el) => { el.style.display = "none"; });
       for (let i = 0; i < pageElements.length; i++) {
-        if (i > 0) pdf.addPage();
-        const el = pageElements[i];
-        const canvas = await h2c(el, {
-          scale: 2,
-          useCORS: true,
-          backgroundColor: "#fff",
-          foreignObjectRendering: true,
-        });
+        pageElements[i].style.display = "";
+        const canvas = await capture(pageElements[i]);
+        pageElements[i].style.display = "none";
 
-        // Place captured page element onto a single A4 PDF page without slicing
-        const pageH = Math.round((canvas.width * 1123) / 794);
-        const outCanvas = document.createElement("canvas");
-        outCanvas.width = canvas.width;
-        outCanvas.height = pageH;
-        const ctx = outCanvas.getContext("2d")!;
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
-
-        const fitRatio = Math.min(1, pageH / canvas.height);
+        // Place captured page element onto a single A4 page without slicing
+        const { page, ctx } = blankA4Page(canvas.width);
+        const fitRatio = Math.min(1, page.height / canvas.height);
         const drawW = Math.round(canvas.width * fitRatio);
         const drawH = Math.round(canvas.height * fitRatio);
         const offsetX = Math.round((canvas.width - drawW) / 2);
         ctx.drawImage(canvas, 0, 0, canvas.width, canvas.height, offsetX, 0, drawW, drawH);
-
-        pdf.addImage(outCanvas.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, pdfW, pdfH);
+        await onPage(page, i);
       }
     } else {
-      const canvas = await h2c(iDoc.body, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: "#fff",
-        foreignObjectRendering: true,
-      });
+      const canvas = await capture(iDoc.body);
 
-      // Split canvas into A4 pages (794px wide, 1123px tall at 96dpi)
-      const pageH = Math.round((canvas.width * 1123) / 794);
-      const pageCount = Math.ceil(canvas.height / pageH);
-
+      // Split canvas into A4 pages
+      const pageCount = Math.ceil(canvas.height / a4Height(canvas.width));
       for (let i = 0; i < pageCount; i++) {
-        if (i > 0) pdf.addPage();
-        const slice = document.createElement("canvas");
-        slice.width = canvas.width;
-        slice.height = pageH;
-        const ctx = slice.getContext("2d")!;
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, slice.width, slice.height);
-        const srcY = i * pageH;
-        const srcH = Math.min(pageH, canvas.height - srcY);
+        const { page, ctx } = blankA4Page(canvas.width);
+        const srcY = i * page.height;
+        const srcH = Math.min(page.height, canvas.height - srcY);
         ctx.drawImage(canvas, 0, srcY, canvas.width, srcH, 0, 0, canvas.width, srcH);
-        pdf.addImage(slice.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, pdfW, pdfH);
+        await onPage(page, i);
       }
-    }
-
-    const blob = pdf.output("blob");
-    const safeFilename = title.replace(/[<>:"/\\|?*]/g, "").trim() || "טופס";
-    const file = new File([blob], `${safeFilename}.pdf`, { type: "application/pdf" });
-
-    if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
-      // Files only: Safari shares `title` as a separate item, so "Copy" would put two items
-      // on the clipboard. The filename already carries the title.
-      await navigator.share({ files: [file] });
-    } else {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${safeFilename}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
   } finally {
     document.body.removeChild(iframe);
   }
 }
 
+/** A4 is 794px wide and 1123px tall at 96dpi. */
+function a4Height(width: number) {
+  return Math.round((width * 1123) / 794);
+}
+
+function blankA4Page(width: number) {
+  const page = document.createElement("canvas");
+  page.width = width;
+  page.height = a4Height(width);
+  const ctx = page.getContext("2d")!;
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, page.width, page.height);
+  return { page, ctx };
+}
+
+/** Cuts the empty area below the content. Returns null when the page is blank. */
+function trimBlankBottom(canvas: HTMLCanvasElement): HTMLCanvasElement | null {
+  const { width, height } = canvas;
+  const pixels = canvas.getContext("2d")!.getImageData(0, 0, width, height).data;
+  let last = pixels.length - 1;
+  while (last >= 0 && pixels[last] > 250) last--;
+  if (last < 0) return null;
+
+  const contentBottom = Math.floor(last / 4 / width) + 1;
+  const trimmed = document.createElement("canvas");
+  trimmed.width = width;
+  trimmed.height = Math.min(height, contentBottom + 60);
+  trimmed.getContext("2d")!.drawImage(canvas, 0, 0);
+  return trimmed;
+}
+
+async function buildPDF(innerHTML: string, title: string, options?: PrintOptions): Promise<Blob> {
+  const { jsPDF } = await import("jspdf");
+  const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
+  const pdfW = pdf.internal.pageSize.getWidth();
+  const pdfH = pdf.internal.pageSize.getHeight();
+  await renderPages(innerHTML, title, options, (page, i) => {
+    if (i > 0) pdf.addPage();
+    pdf.addImage(page.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, pdfW, pdfH);
+  });
+  return pdf.output("blob");
+}
+
+/** One PNG per page: a single tall image becomes unreadable once chat apps downscale it. */
+async function buildImages(innerHTML: string, title: string, options?: PrintOptions): Promise<Blob[]> {
+  const images: Blob[] = [];
+  await renderPages(innerHTML, title, options, async (page) => {
+    const trimmed = trimBlankBottom(page);
+    if (!trimmed) return;
+    const blob = await new Promise<Blob | null>((resolve) => trimmed.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("image encoding failed");
+    images.push(blob);
+  });
+  return images;
+}
+
+const hasTable = (html: string) => /<table[\s>]/i.test(html);
+
+const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const BLOCK_TAGS = "div,p,h1,h2,h3,h4,li";
+
+/** Puts the document's headings and tables, in order, on one right-to-left sheet. */
+async function buildExcel(innerHTML: string): Promise<Blob> {
+  const XLSX = await import("xlsx");
+  const doc = new DOMParser().parseFromString(innerHTML, "text/html");
+
+  // Signatures are images, which the sheet can't hold
+  doc.querySelectorAll("img").forEach((img) => img.replaceWith("[חתימה]"));
+  // textContent ignores layout, so keep line breaks and neighbouring elements apart explicitly
+  const BREAK = "\u0001";
+  doc.querySelectorAll("br").forEach((br) => br.replaceWith(BREAK));
+  doc.querySelectorAll(`td :is(${BLOCK_TAGS}), th :is(${BLOCK_TAGS})`).forEach((el) => el.append(BREAK));
+  doc.querySelectorAll("span").forEach((el) => el.append(" "));
+  const textOf = (node: Node) =>
+    (node.textContent ?? "")
+      .split(BREAK)
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .filter(Boolean)
+      .join("\n");
+
+  // Every value stays a string so phone numbers keep their leading zero
+  const rows: string[][] = [];
+  const merges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
+  const widths: number[] = [];
+
+  function addTable(table: HTMLTableElement) {
+    const taken = new Set<string>();
+    for (const tr of Array.from(table.rows)) {
+      const r = rows.length;
+      const row: string[] = [];
+      let c = 0;
+      for (const cell of Array.from(tr.cells)) {
+        while (taken.has(`${r}:${c}`)) row[c++] = "";
+        const text = textOf(cell);
+        row[c] = text;
+        const { colSpan, rowSpan } = cell;
+        if (colSpan === 1) {
+          const longest = Math.max(...text.split("\n").map((line) => line.length));
+          widths[c] = Math.min(60, Math.max(widths[c] ?? 8, longest + 2));
+        }
+        if (colSpan > 1 || rowSpan > 1) {
+          const lastRow = Math.min(r + rowSpan - 1, r + table.rows.length - 1 - tr.rowIndex);
+          merges.push({ s: { r, c }, e: { r: lastRow, c: c + colSpan - 1 } });
+          for (let y = r + 1; y <= lastRow; y++) {
+            for (let x = c; x < c + colSpan; x++) taken.add(`${y}:${x}`);
+          }
+        }
+        for (let x = 1; x < colSpan; x++) row[c + x] = "";
+        c += colSpan;
+      }
+      rows.push(row);
+    }
+    rows.push([]);
+  }
+
+  function walk(parent: Element) {
+    let inline = "";
+    const flush = () => {
+      const text = inline.split(BREAK).map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
+      text.forEach((line) => rows.push([line]));
+      inline = "";
+    };
+    for (const node of Array.from(parent.childNodes)) {
+      if (node instanceof HTMLTableElement) {
+        flush();
+        addTable(node);
+      } else if (node instanceof HTMLStyleElement) {
+        continue;
+      } else if (node instanceof Element && (node.matches(BLOCK_TAGS) || node.querySelector("table"))) {
+        flush();
+        walk(node);
+      } else {
+        inline += node.textContent ?? "";
+      }
+    }
+    flush();
+  }
+  walk(doc.body);
+
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  sheet["!merges"] = merges;
+  sheet["!cols"] = Array.from(widths, (wch) => ({ wch: wch ?? 8 }));
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, "גיליון 1");
+  book.Workbook = { Views: [{ RTL: true }] };
+  return new Blob([XLSX.write(book, { type: "array", bookType: "xlsx" })], { type: XLSX_TYPE });
+}
+
+function downloadFile(file: File) {
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export type ShareFormat = "pdf" | "image" | "excel";
+
+/** Builds the file(s) and opens the device share sheet, or downloads them where sharing isn't available. */
+export async function shareDocument(
+  format: ShareFormat,
+  innerHTML: string,
+  title: string,
+  options?: PrintOptions,
+): Promise<void> {
+  const name = title.replace(/[<>:"/\\|?*]/g, "").trim() || "טופס";
+  let files: File[];
+  if (format === "pdf") {
+    files = [new File([await buildPDF(innerHTML, title, options)], `${name}.pdf`, { type: "application/pdf" })];
+  } else if (format === "excel") {
+    files = [new File([await buildExcel(innerHTML)], `${name}.xlsx`, { type: XLSX_TYPE })];
+  } else {
+    const images = await buildImages(innerHTML, title, options);
+    files = images.map((blob, i) =>
+      new File([blob], images.length > 1 ? `${name} - ${i + 1}.png` : `${name}.png`, { type: "image/png" }));
+  }
+
+  if (typeof navigator.canShare === "function" && navigator.canShare({ files })) {
+    try {
+      // Files only: Safari shares `title` as a separate item, so "Copy" would put two items
+      // on the clipboard. The filename already carries the title.
+      await navigator.share({ files });
+      return;
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return; // closed by the user
+      // Otherwise (e.g. the tap expired while a long document rendered) fall back to downloading
+    }
+  }
+  files.forEach(downloadFile);
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
+
+const SHARE_FORMATS = [
+  { format: "pdf", label: "PDF", hint: "להדפסה ולשליחה רשמית", Icon: FileText },
+  { format: "image", label: "תמונה", hint: "לצפייה מהירה בוואטסאפ", Icon: ImageIcon },
+  { format: "excel", label: "Excel", hint: "טבלה לעריכה", Icon: FileSpreadsheet },
+] as const;
+
+type ShareMenuProps = PrintOptions & {
+  title: string;
+  getHTML: () => string;
+  /** Replaces the default outline-button look. */
+  className?: string;
+  iconClassName?: string;
+  /** Shows only the icon; `label` becomes its accessible name. */
+  iconOnly?: boolean;
+  label?: string;
+  onDone?: () => void;
+};
+
+/** Share button that lets the user pick the file format. */
+export function ShareMenu({
+  title, getHTML, fitPages, paginate, className, iconClassName = "w-4 h-4", iconOnly, label = "שתף", onDone,
+}: ShareMenuProps) {
+  const [loading, setLoading] = useState(false);
+  const [canExcel, setCanExcel] = useState(false);
+
+  async function handleShare(format: ShareFormat) {
+    setLoading(true);
+    try {
+      await shareDocument(format, getHTML(), title, { fitPages, paginate });
+      onDone?.();
+    } catch (e) {
+      console.error("share failed", e);
+      alert("הכנת הקובץ לשיתוף נכשלה. נסו שוב.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <Menu.Root onOpenChange={(open) => { if (open) setCanExcel(hasTable(getHTML())); }}>
+      <Menu.Trigger
+        disabled={loading}
+        className={className}
+        render={className ? undefined : <Button variant="outline" size="sm" />}
+        title={iconOnly ? label : undefined}
+        aria-label={iconOnly ? label : undefined}
+      >
+        {loading
+          ? <LoaderCircle className={`${iconClassName} shrink-0 animate-spin`} />
+          : <Share2 className={`${iconClassName} shrink-0`} />}
+        {!iconOnly && (loading ? "מכין..." : label)}
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner className="z-[60] outline-none" sideOffset={4} align="start">
+          <Menu.Popup
+            dir="rtl"
+            className="min-w-52 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg outline-none"
+          >
+            {SHARE_FORMATS.filter((f) => f.format !== "excel" || canExcel).map(({ format, label: name, hint, Icon }) => (
+              <Menu.Item
+                key={format}
+                onClick={() => handleShare(format)}
+                className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-right outline-none select-none data-highlighted:bg-muted"
+              >
+                <Icon className="w-4 h-4 shrink-0 text-primary" />
+                <span className="flex flex-col">
+                  <span className="text-sm font-medium">{name}</span>
+                  <span className="text-xs text-muted-foreground">{hint}</span>
+                </span>
+              </Menu.Item>
+            ))}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
 
 type Props = {
   title: string;
@@ -380,17 +616,6 @@ type Props = {
 };
 
 export function AppendixActions({ title, getHTML, fitPages, paginate }: Props) {
-  const [pdfLoading, setPdfLoading] = useState(false);
-
-  async function handleSharePDF() {
-    setPdfLoading(true);
-    try {
-      await sharePDF(getHTML(), title, { fitPages, paginate });
-    } finally {
-      setPdfLoading(false);
-    }
-  }
-
   return (
     <div className="flex items-center gap-2 mt-6 pt-4 border-t border-border">
       <Button variant="outline" size="sm" onClick={() => printHTML(getHTML(), title, { fitPages, paginate })}>
@@ -399,18 +624,7 @@ export function AppendixActions({ title, getHTML, fitPages, paginate }: Props) {
         </svg>
         הדפס
       </Button>
-      <Button variant="outline" size="sm" onClick={handleSharePDF} disabled={pdfLoading}>
-        {pdfLoading ? (
-          <svg className="w-4 h-4 ml-1.5 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83" />
-          </svg>
-        ) : (
-          <svg className="w-4 h-4 ml-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-          </svg>
-        )}
-        {pdfLoading ? "מכין PDF..." : "שתף PDF"}
-      </Button>
+      <ShareMenu title={title} getHTML={getHTML} fitPages={fitPages} paginate={paginate} />
     </div>
   );
 }

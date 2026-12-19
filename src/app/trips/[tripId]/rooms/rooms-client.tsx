@@ -6,7 +6,8 @@ import { saveAppendix, subscribeToAppendix } from "@/lib/firestore/appendix";
 import { useStudents } from "@/hooks/use-students";
 import { useTrip } from "@/hooks/use-trip";
 import { useStaff } from "@/hooks/use-staff";
-import { AppendixActions, printHTML, sharePDF, esc } from "@/components/appendix-actions";
+import { Share2 } from "lucide-react";
+import { printHTML, ShareMenu, esc } from "@/components/appendix-actions";
 import { Button } from "@/components/ui/button";
 import { StudentAssignSheet } from "@/components/rooms/student-assign-sheet";
 import { HostelMessageDialog } from "@/components/rooms/hostel-message-dialog";
@@ -556,7 +557,6 @@ export function RoomsClient() {
   const [printDialogOpen, setPrintDialogOpen] = useState(false);
   const [printTargetClass, setPrintTargetClass] = useState<string>("all");
   const [printFormat, setPrintFormat] = useState<"full" | "condensed">("full");
-  const [pdfLoading,     setPdfLoading]     = useState(false);
 
   const saveTimer  = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const isPending  = useRef(false);
@@ -1139,15 +1139,6 @@ export function RoomsClient() {
     setPrintDialogOpen(true);
   }
 
-  async function handleShareRoomPDF(targetClass: string) {
-    setPdfLoading(true);
-    try {
-      await sharePDF(getHTML(targetClass), getPrintTitle(targetClass), { paginate: true });
-    } finally {
-      setPdfLoading(false);
-    }
-  }
-
   // ── Render ────────────────────────────────────────────────────────────────────
 
   const hasSpecs = boySpecs.length > 0 || girlSpecs.length > 0;
@@ -1166,7 +1157,7 @@ export function RoomsClient() {
           </span>
           <button
             onClick={handleOpenPrintDialog}
-            title="הדפס / שתף PDF"
+            title="הדפס / שתף"
             className="flex items-center gap-1.5 text-sm px-3 py-1.5 border border-border bg-white text-foreground rounded-[var(--radius-sm)] hover:bg-muted transition-colors shadow-xs"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1623,29 +1614,14 @@ export function RoomsClient() {
           </svg>
           הדפס
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            if (printableClasses.length > 0) {
-              handleOpenPrintDialog();
-            } else {
-              handleShareRoomPDF("all");
-            }
-          }}
-          disabled={pdfLoading}
-        >
-          {pdfLoading ? (
-            <svg className="w-4 h-4 ml-1.5 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83" />
-            </svg>
-          ) : (
-            <svg className="w-4 h-4 ml-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-            </svg>
-          )}
-          {pdfLoading ? "מכין PDF..." : "שתף PDF"}
-        </Button>
+        {printableClasses.length > 0 ? (
+          <Button variant="outline" size="sm" onClick={handleOpenPrintDialog}>
+            <Share2 className="w-4 h-4" />
+            שתף
+          </Button>
+        ) : (
+          <ShareMenu title={getPrintTitle("all")} getHTML={() => getHTML("all")} paginate />
+        )}
       </div>
 
       {/* Print / PDF class selection dialog */}
@@ -1654,7 +1630,7 @@ export function RoomsClient() {
           <div className="fixed inset-0 bg-black/40" onClick={() => setPrintDialogOpen(false)} />
           <div className="relative bg-white rounded-[var(--radius)] shadow-xl w-full max-w-md p-6 space-y-4" dir="rtl">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-foreground">הדפסת חלוקת חדרים</h2>
+              <h2 className="text-base font-semibold text-foreground">הדפסה ושיתוף של חלוקת החדרים</h2>
               <button
                 type="button"
                 onClick={() => setPrintDialogOpen(false)}
@@ -1738,23 +1714,12 @@ export function RoomsClient() {
                 ביטול
               </Button>
               <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={pdfLoading}
-                  onClick={async () => {
-                    const html = printFormat === "condensed" ? getCondensedHTML(printTargetClass) : getHTML(printTargetClass);
-                    setPrintDialogOpen(false);
-                    setPdfLoading(true);
-                    try {
-                      await sharePDF(html, getPrintTitle(printTargetClass), { paginate: true });
-                    } finally {
-                      setPdfLoading(false);
-                    }
-                  }}
-                >
-                  {pdfLoading ? "מכין PDF..." : "שתף PDF"}
-                </Button>
+                <ShareMenu
+                  title={getPrintTitle(printTargetClass)}
+                  getHTML={() => printFormat === "condensed" ? getCondensedHTML(printTargetClass) : getHTML(printTargetClass)}
+                  paginate
+                  onDone={() => setPrintDialogOpen(false)}
+                />
                 <Button
                   size="sm"
                   onClick={() => {

@@ -12,7 +12,7 @@ import {
   subscribeToNamedForm,
 } from "@/lib/firestore/quick-forms";
 import { SignatureCanvas, SignatureCanvasHandle } from "@/components/signature-canvas";
-import { printHTML, sharePDF, esc, safeSigUrl } from "@/components/appendix-actions";
+import { printHTML, ShareMenu, esc, safeSigUrl } from "@/components/appendix-actions";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -174,7 +174,6 @@ export function QuickBusCheckClient({ savedId }: { savedId?: string }) {
   const [buses, setBuses] = useState<BusEntry[]>([]);
   const [formName, setFormName] = useState("");
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
-  const [pdfLoadingId, setPdfLoadingId] = useState<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const isPending = useRef(false);
   const sigRefs = useRef<Record<string, SignatureCanvasHandle | null>>({});
@@ -266,17 +265,12 @@ export function QuickBusCheckClient({ savedId }: { savedId?: string }) {
 
   // ── Print ──────────────────────────────────────────────────────────────────
 
-  function printOne(bus: BusEntry) {
-    printHTML(buildBusHTML(bus), `נספח ט"ו — אוטובוס ${bus.busNum || buses.indexOf(bus) + 1}`);
+  function printTitle(bus: BusEntry) {
+    return `נספח ט"ו — אוטובוס ${bus.busNum || buses.indexOf(bus) + 1}`;
   }
 
-  async function sharePDFOne(bus: BusEntry) {
-    setPdfLoadingId(bus.id);
-    try {
-      await sharePDF(buildBusHTML(bus), `נספח ט"ו — אוטובוס ${bus.busNum || buses.indexOf(bus) + 1}`);
-    } finally {
-      setPdfLoadingId(null);
-    }
+  function printOne(bus: BusEntry) {
+    printHTML(buildBusHTML(bus), printTitle(bus));
   }
 
   // ── Field helpers ──────────────────────────────────────────────────────────
@@ -362,19 +356,12 @@ export function QuickBusCheckClient({ savedId }: { savedId?: string }) {
                   </svg>
                   הדפס
                 </button>
-                <button onClick={() => sharePDFOne(bus)} disabled={pdfLoadingId === bus.id}
-                  className="text-xs px-3 py-1 border border-white/40 rounded hover:bg-white/10 transition-colors flex items-center gap-1 disabled:opacity-50">
-                  {pdfLoadingId === bus.id ? (
-                    <svg className="w-3 h-3 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83" />
-                    </svg>
-                  ) : (
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-                    </svg>
-                  )}
-                  {pdfLoadingId === bus.id ? "מכין..." : "שתף PDF"}
-                </button>
+                <ShareMenu
+                  title={printTitle(bus)}
+                  getHTML={() => buildBusHTML(bus)}
+                  className="text-xs px-3 py-1 border border-white/40 rounded hover:bg-white/10 transition-colors flex items-center gap-1 disabled:opacity-50"
+                  iconClassName="w-3 h-3"
+                />
                 <button onClick={() => removeBus(bus.id)}
                   className="text-xs px-2 py-1 border border-white/40 rounded hover:bg-white/10 transition-colors">✕</button>
               </div>
