@@ -2,33 +2,46 @@
 
 import { useSyncExternalStore } from "react";
 
-/** The site installed as an app on a computer, where the share page would open in a separate browser window. */
-function isDesktopApp() {
-  return window.matchMedia("(display-mode: standalone)").matches
-    && /Macintosh|Windows/.test(navigator.userAgent)
-    && navigator.maxTouchPoints === 0; // iPads also report "Macintosh"
+/**
+ * Where WhatsApp is opened directly: phones and tablets, and the site installed as an app on a
+ * computer. There the share page (wa.me) opens in a separate window that may never reach WhatsApp.
+ * In a regular browser on a computer the share page also offers WhatsApp Web, so it stays.
+ */
+function opensAppDirectly() {
+  const ua = navigator.userAgent;
+  const mobile = /Android|iPhone|iPad|iPod/.test(ua)
+    || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1); // iPads report "Macintosh"
+  return mobile
+    || (/Macintosh|Windows/.test(ua) && window.matchMedia("(display-mode: standalone)").matches);
 }
 
 export function openWhatsApp(text: string) {
   const query = `text=${encodeURIComponent(text)}`;
-  if (!isDesktopApp()) {
+  if (!opensAppDirectly()) {
     window.open(`https://wa.me/?${query}`, "_blank");
     return;
   }
 
-  // Go straight to the WhatsApp app. The page loses focus when it, or the browser's
-  // permission prompt, comes up. If that doesn't happen, the user can paste the text instead:
-  // after a failed launch the browser blocks both opening the share page and copying,
-  // so the copy is made now, while the click still allows it.
-  const copying = navigator.clipboard.writeText(text).then(() => true, () => false);
+  // The page is hidden or loses focus when WhatsApp, or the browser's permission prompt, comes
+  // up. If that doesn't happen, the user can paste the text instead: after a failed launch the
+  // browser blocks both opening the share page and copying, so the copy is made now, while the
+  // click still allows it.
+  const copying = Promise.resolve(navigator.clipboard?.writeText(text).then(() => true, () => false));
+  const stop = () => {
+    clearTimeout(onFailure);
+    window.removeEventListener("blur", stop);
+    window.removeEventListener("pagehide", stop);
+    document.removeEventListener("visibilitychange", stop);
+  };
   const onFailure = setTimeout(async () => {
-    window.removeEventListener("blur", cancel);
+    stop();
     window.alert(await copying
-      ? "וואטסאפ לא נפתח. ההודעה הועתקה, ואפשר להדביק אותה בוואטסאפ."
-      : "וואטסאפ לא נפתח. אפשר לפתוח את האתר בדפדפן רגיל ולנסות שוב.");
-  }, 2000);
-  const cancel = () => clearTimeout(onFailure);
-  window.addEventListener("blur", cancel, { once: true });
+      ? "וואטסאפ לא נפתח? ההודעה הועתקה, ואפשר להדביק אותה בוואטסאפ."
+      : "וואטסאפ לא נפתח? אפשר להעתיק את ההודעה ולהדביק אותה בוואטסאפ.");
+  }, 2500);
+  window.addEventListener("blur", stop);
+  window.addEventListener("pagehide", stop);
+  document.addEventListener("visibilitychange", stop);
   window.location.href = `whatsapp://send?${query}`;
 }
 
