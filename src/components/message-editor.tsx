@@ -2,8 +2,34 @@
 
 import { useSyncExternalStore } from "react";
 
+/** The site installed as an app on a computer, where the share page would open in a separate browser window. */
+function isDesktopApp() {
+  return window.matchMedia("(display-mode: standalone)").matches
+    && /Macintosh|Windows/.test(navigator.userAgent)
+    && navigator.maxTouchPoints === 0; // iPads also report "Macintosh"
+}
+
 export function openWhatsApp(text: string) {
-  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank");
+  const query = `text=${encodeURIComponent(text)}`;
+  if (!isDesktopApp()) {
+    window.open(`https://wa.me/?${query}`, "_blank");
+    return;
+  }
+
+  // Go straight to the WhatsApp app. The page loses focus when it, or the browser's
+  // permission prompt, comes up. If that doesn't happen, the user can paste the text instead:
+  // after a failed launch the browser blocks both opening the share page and copying,
+  // so the copy is made now, while the click still allows it.
+  const copying = navigator.clipboard.writeText(text).then(() => true, () => false);
+  const onFailure = setTimeout(async () => {
+    window.removeEventListener("blur", cancel);
+    window.alert(await copying
+      ? "וואטסאפ לא נפתח. ההודעה הועתקה, ואפשר להדביק אותה בוואטסאפ."
+      : "וואטסאפ לא נפתח. אפשר לפתוח את האתר בדפדפן רגיל ולנסות שוב.");
+  }, 2000);
+  const cancel = () => clearTimeout(onFailure);
+  window.addEventListener("blur", cancel, { once: true });
+  window.location.href = `whatsapp://send?${query}`;
 }
 
 // ─── Shared template: one wording for many links ──────────────────────────────
