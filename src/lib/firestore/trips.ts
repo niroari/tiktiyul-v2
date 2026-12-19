@@ -5,7 +5,6 @@ import {
   getDocs,
   setDoc,
   updateDoc,
-  deleteDoc,
   onSnapshot,
   serverTimestamp,
   query,
@@ -13,6 +12,7 @@ import {
   where,
   type Unsubscribe,
 } from "firebase/firestore";
+import { authedFetch } from "@/lib/authed-fetch";
 import { db } from "@/lib/firebase";
 import { Trip } from "@/lib/types";
 
@@ -59,8 +59,9 @@ export async function saveTripMetadata(
   });
 }
 
+/** Deletes the trip with all of its data. Only the server can reach everything, e.g. links and files. */
 export async function deleteTrip(tripId: string): Promise<void> {
-  await deleteDoc(tripDoc(tripId));
+  await authedFetch(`/api/trips/${tripId}`, undefined, "DELETE");
 }
 
 export function subscribeToTrip(

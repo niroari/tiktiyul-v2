@@ -9,6 +9,7 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { clearUndefined, omitUndefined } from "@/lib/firestore/undefined-fields";
 import { StaffMember } from "@/lib/types";
 
 function staffCol(tripId: string) {
@@ -24,7 +25,7 @@ export async function addStaffMember(
   member: Omit<StaffMember, "id">
 ): Promise<string> {
   const ref = doc(staffCol(tripId));
-  await setDoc(ref, { ...member, createdAt: serverTimestamp() });
+  await setDoc(ref, { ...omitUndefined(member), createdAt: serverTimestamp() });
   return ref.id;
 }
 
@@ -33,7 +34,7 @@ export async function updateStaffMember(
   staffId: string,
   data: Partial<Omit<StaffMember, "id">>
 ): Promise<void> {
-  await updateDoc(staffDoc(tripId, staffId), data);
+  await updateDoc(staffDoc(tripId, staffId), clearUndefined(data));
 }
 
 export async function deleteStaffMember(

@@ -39,6 +39,7 @@ export default function TripsPage() {
   const [trips, setTrips] = useState<Trip[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -48,6 +49,19 @@ export default function TripsPage() {
     });
     return () => unsub();
   }, [user]);
+
+  async function handleDelete(trip: Trip) {
+    if (!confirm(`למחוק לצמיתות את "${trip.name}" עם כל התלמידים, הצוות, הנספחים, החתימות והקבצים? אי אפשר לשחזר.`)) return;
+    setDeletingId(trip.id);
+    try {
+      await deleteTrip(trip.id);
+    } catch (err) {
+      console.error("Failed to delete trip", err);
+      alert("המחיקה לא הושלמה. בדקו את החיבור ונסו שוב.");
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   async function handleSignOut() {
     await signOut(auth);
@@ -88,10 +102,8 @@ export default function TripsPage() {
                 trip={trip}
                 isOwner={trip.ownerUid === user?.uid}
                 onOpen={() => router.push(`/trips/${trip.id}`)}
-                onDelete={async () => {
-                  if (!confirm(`למחוק את "${trip.name}"?`)) return;
-                  await deleteTrip(trip.id);
-                }}
+                deleting={deletingId === trip.id}
+                onDelete={() => handleDelete(trip)}
               />
             ))}
           </div>
@@ -151,11 +163,13 @@ function UserAvatar({ user, onSignOut }: { user: ReturnType<typeof useAuth>["use
 function TripCard({
   trip,
   isOwner,
+  deleting,
   onOpen,
   onDelete,
 }: {
   trip: Trip;
   isOwner: boolean;
+  deleting: boolean;
   onOpen: () => void;
   onDelete: () => void;
 }) {
@@ -214,8 +228,9 @@ function TripCard({
             size="sm"
             className="text-destructive hover:text-destructive"
             onClick={onDelete}
+            disabled={deleting}
           >
-            מחק
+            {deleting ? "מוחק..." : "מחק"}
           </Button>
         )}
       </div>

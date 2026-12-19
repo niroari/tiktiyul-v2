@@ -9,6 +9,7 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { clearUndefined, omitUndefined } from "@/lib/firestore/undefined-fields";
 import { Parent } from "@/lib/types";
 
 function parentsCol(tripId: string) {
@@ -24,7 +25,7 @@ export async function addParent(
   parent: Omit<Parent, "id">
 ): Promise<string> {
   const ref = doc(parentsCol(tripId));
-  await setDoc(ref, { ...parent, createdAt: serverTimestamp() });
+  await setDoc(ref, { ...omitUndefined(parent), createdAt: serverTimestamp() });
   return ref.id;
 }
 
@@ -33,7 +34,7 @@ export async function updateParent(
   parentId: string,
   data: Partial<Omit<Parent, "id">>
 ): Promise<void> {
-  await updateDoc(parentDoc(tripId, parentId), data);
+  await updateDoc(parentDoc(tripId, parentId), clearUndefined(data));
 }
 
 export async function deleteParent(
