@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useParents } from "@/hooks/use-parents";
 import { useStudents } from "@/hooks/use-students";
 import { useTrip } from "@/hooks/use-trip";
+import { useSignatures } from "@/hooks/use-signatures";
 import { addParent, updateParent, deleteParent } from "@/lib/firestore/parents";
 import { saveAppendix, subscribeToAppendix } from "@/lib/firestore/appendix";
 import { sigDocId, subscribeToSignature, type SignatureDoc } from "@/lib/firestore/signatures";
@@ -13,6 +14,7 @@ import { Parent } from "@/lib/types";
 import type { Gender } from "@/lib/types";
 import { REFERRER_SIG_ROLE, ReferrerSignatureDialog } from "@/components/referrer-signature-dialog";
 import { RemoteSignature } from "@/components/remote-signature";
+import { SignedFormsDialog } from "@/components/signed-forms-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,6 +30,8 @@ import {
 
 type FormData = { name: string; phone: string; gender: Gender | ""; childName: string; childClass: string };
 const EMPTY: FormData = { name: "", phone: "", gender: "", childName: "", childClass: "" };
+
+const volunteerRole = (parentId: string) => `volunteer_${parentId}`;
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
@@ -85,6 +89,23 @@ export function ParentsClient() {
 
   const formBase = { trip: trip ?? null, referrer, referrerSignature: refSignature };
 
+  // Signed insurance forms — view and print, one parent or all of them
+  const signatures = useSignatures(parents.map((p) => sigDocId(tripId, volunteerRole(p.id))));
+  const [viewing, setViewing] = useState<string | null>(null); // parentId, or "all"
+
+  function signedDoc(parent: Parent): SignatureDoc | null {
+    const doc = signatures[sigDocId(tripId, volunteerRole(parent.id))];
+    return doc?.status === "signed" && doc.signature ? doc : null;
+  }
+
+  function signedFormHTML(parent: Parent): string {
+    const doc = signedDoc(parent);
+    return getVolunteerFormHTML({
+      ...formBase, formId: parent.id, name: parent.name, phone: parent.phone,
+      idNumber: doc?.idNumber, address: doc?.address, signature: doc?.signature,
+    });
+  }
+
   // Build student suggestions from going students
   const goingStudents = students.filter((s) => s.isGoing);
   const childSuggestions = goingStudents.filter((s) => {
@@ -141,6 +162,9 @@ export function ParentsClient() {
   }
   const sortedClasses = Object.keys(byClass).sort((a, b) => a.localeCompare(b, "he"));
 
+  const signedParents = sortedClasses.flatMap((cls) => byClass[cls]).filter(signedDoc);
+  const viewedParents = viewing === "all" ? signedParents : signedParents.filter((p) => p.id === viewing);
+
   return (
     <div className="max-w-2xl">
       {/* Header */}
@@ -176,6 +200,11 @@ export function ParentsClient() {
             חתימת נותן ההפניה
             {refSignature && <span className="text-green-700" aria-label="נחתם">✓</span>}
           </button>
+          {signedParents.length > 0 && (
+            <Button variant="outline" onClick={() => setViewing("all")}>
+              טפסים חתומים ({signedParents.length})
+            </Button>
+          )}
           <Button onClick={openAdd}>
             <svg className="w-4 h-4 ml-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -230,6 +259,15 @@ export function ParentsClient() {
                             <span className="font-medium text-foreground">{parent.childName}</span>
                             {parent.childClass && ` · כיתה ${parent.childClass}`}
                           </p>
+                          {signedDoc(parent) && (
+                            <button
+                              onClick={() => setViewing(parent.id)}
+                              title="צפייה והדפסה של הטופס החתום"
+                              className="mt-1.5 text-xs bg-green-100 text-green-700 border border-green-200 rounded-full px-2.5 py-0.5 font-medium hover:bg-green-200 transition-colors"
+                            >
+                              ✓ צפייה בטופס חתום
+                            </button>
+                          )}
                         </div>
 
                         {/* Phone */}
@@ -282,7 +320,7 @@ export function ParentsClient() {
                           <p className="text-xs font-semibold text-muted-foreground mb-2">טופס ביטוח למתנדב — נספח ט׳</p>
                           <RemoteSignature
                             tripId={tripId}
-                            role={`volunteer_${parent.id}`}
+                            role={volunteerRole(parent.id)}
                             roleName="הורה מלווה"
                             tripName={trip?.name ?? ""}
                             schoolName={trip?.schoolName ?? ""}
@@ -290,7 +328,7 @@ export function ParentsClient() {
                             label=""
                             requiresId={true}
                             getPreviewHTML={() => getVolunteerFormHTML({ ...formBase, formId: parent.id, name: parent.name, phone: parent.phone })}
-                            getPrintHTML={(idNum, addr, sig) => getVolunteerFormHTML({ ...formBase, formId: parent.id, name: parent.name, phone: parent.phone, idNumber: idNum, address: addr, signature: sig })}
+                            onViewSigned={() => setViewing(parent.id)}
                           />
                         </div>
                       )}
@@ -302,6 +340,13 @@ export function ParentsClient() {
           </div>
         )}
       </div>
+
+      <SignedFormsDialog
+        open={viewedParents.length > 0}
+        onOpenChange={(open) => { if (!open) setViewing(null); }}
+        title={viewing === "all" ? `טפסי ביטוח חתומים — ${trip?.name ?? ""}` : `טופס ביטוח למתנדב — ${viewedParents[0]?.name ?? ""}`}
+        forms={viewedParents.map(signedFormHTML)}
+      />
 
       {/* Referrer Config Dialog */}
       <Dialog open={refDialogOpen} onOpenChange={setRefDialogOpen}>
