@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, Share2 } from "lucide-react";
 import { openWhatsApp } from "@/components/message-editor";
 import { isOnTripDay, type TripViewData, type ViewStudent } from "@/lib/trip-view";
-import { useLocalJson } from "./local-json";
+import { useLocalJson } from "@/lib/local-json";
 import { CallLink, Choice, currentTripDay, DayPicker, Empty, formatWhen, fullName, Warning } from "./shared";
 import { storageKey } from "./use-trip-view";
 

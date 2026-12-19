@@ -7,7 +7,7 @@ import { useCallback, useSyncExternalStore } from "react";
 const memory = new Map<string, unknown>();
 const listeners = new Set<() => void>();
 
-function read(key: string): unknown {
+export function readJson(key: string): unknown {
   if (!memory.has(key)) {
     let value: unknown = null;
     try { value = JSON.parse(localStorage.getItem(key) ?? "null"); } catch { /* unavailable or corrupt */ }
@@ -46,7 +46,7 @@ function subscribe(listener: () => void) {
 }
 
 export function useLocalJson<T>(key: string): [T | null, (value: T | null) => boolean] {
-  const value = useSyncExternalStore(subscribe, () => read(key), () => null) as T | null;
+  const value = useSyncExternalStore(subscribe, () => readJson(key), () => null) as T | null;
   const set = useCallback((next: T | null) => writeJson(key, next), [key]);
   return [value, set];
 }

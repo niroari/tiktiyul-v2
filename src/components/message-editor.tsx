@@ -69,7 +69,7 @@ export function fillTemplate(template: string, values: Record<string, string>): 
   return link && !text.includes(link) ? `${text.trimEnd()}\n${link}` : text;
 }
 
-export function useMessageTemplate(tripId: string, kind: "class-edit" | "room-fill" | "trip-view" | "signature-staff" | "signature-parents", defaultText: string) {
+export function useMessageTemplate(tripId: string, kind: "class-edit" | "room-fill" | "trip-view" | "bus-check" | "signature-staff" | "signature-parents", defaultText: string) {
   const key = `message-template:${tripId}:${kind}`;
   const custom = useSyncExternalStore(subscribe, () => read(key), () => null);
   return {

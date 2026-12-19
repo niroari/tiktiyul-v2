@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { TripViewData } from "@/lib/trip-view";
-import { useHydrated, useLocalJson, writeJson } from "./local-json";
+import { useHydrated, useLocalJson, writeJson } from "@/lib/local-json";
 import { isPageSaved, savePageForOffline } from "./offline-page";
 
 const REFRESH_MS = 2 * 60_000;

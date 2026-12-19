@@ -1,61 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { useParams } from "next/navigation";
-import { saveAppendix, subscribeToAppendix, getAppendix } from "@/lib/firestore/appendix";
+import { getAppendix } from "@/lib/firestore/appendix";
 import { extractVavBuses, formatVavClassSelections, getVavDriver } from "@/lib/vav";
+import { CHECK_ITEMS, emptyBus, failedCount, type BusEntry, type BusPatch, type CheckVal } from "@/lib/bus-check";
 import { useTrip } from "@/hooks/use-trip";
+import { useAuth } from "@/components/auth-provider";
+import { BusChecklist, BusVehicleFields, Field } from "@/components/bus-check/bus-form";
 import { SignatureCanvas, SignatureCanvasHandle } from "@/components/signature-canvas";
 import { printHTML, esc, safeSigUrl } from "@/components/appendix-actions";
-
-// ─── Constants ────────────────────────────────────────────────────────────────
-
-const CHECK_ITEMS = [
-  "אישור על היעדר רישום עבירות מין החתום מין חברת ההסעה או באופן אישי",
-  "אישור קצין בטיחות בתעבורה בתוקף",
-  "ותק רישיון הנהיגה של הנהג לנהיגה באוטובוס של שנתיים לפחות",
-  "ציוד עזרה ראשונה, כולל אלונקה",
-  "מים לשתייה, כ-60 ליטר",
-  "מיקרופון תקין",
-  "חגורות המותקנות בכל מושב באוטובוס",
-  "ביצוע בדיקת תאי המטען ופנים האוטובוס על ידי נהג האוטובוס",
-];
-
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-type CheckVal = "ok" | "fail" | "";
-
-type BusEntry = {
-  id: string;
-  busNum: string;
-  area: string;
-  gradeClass: string;
-  date: string;
-  driverName: string;
-  driverPhone: string;
-  companyName: string;
-  companyPhone: string;
-  licenseNum: string;
-  busAge: CheckVal;
-  checks: CheckVal[];
-  inspectorName: string;
-  inspectorRole: string;
-  inspectorPhone: string;
-  signature: string;
-};
-
-function emptyBus(num: string): BusEntry {
-  return {
-    id: crypto.randomUUID(),
-    busNum: num,
-    area: "", gradeClass: "", date: "",
-    driverName: "", driverPhone: "",
-    companyName: "", companyPhone: "", licenseNum: "", busAge: "",
-    checks: Array(CHECK_ITEMS.length).fill(""),
-    inspectorName: "", inspectorRole: "", inspectorPhone: "",
-    signature: "",
-  };
-}
+import { ShareBusCheck } from "./share-dialog";
+import { useBusCheck } from "./use-bus-check";
 
 // ─── HTML builder ─────────────────────────────────────────────────────────────
 
@@ -131,55 +87,51 @@ function buildBusHTML(bus: BusEntry): string {
     </table>`;
 }
 
+// ─── Bus state ────────────────────────────────────────────────────────────────
+
+function BusState({ bus }: { bus: BusEntry }) {
+  const fails = failedCount(bus);
+  const by = bus.inspectorName || bus.claim?.name;
+  return (
+    <>
+      {bus.signature
+        ? <span className="text-xs rounded-full bg-white text-[#1b4332] px-2.5 py-0.5">✓ נחתם{by && ` ע"י ${by}`}</span>
+        : bus.claim && <span className="text-xs rounded-full border border-white/50 px-2.5 py-0.5">בבדיקה אצל {bus.claim.name}</span>}
+      {fails > 0 && (
+        <span className="text-xs font-medium rounded-full bg-red-100 text-red-800 px-2.5 py-0.5">
+          {fails === 1 ? "ליקוי בסעיף אחד" : `ליקוי ב-${fails} סעיפים`}
+        </span>
+      )}
+    </>
+  );
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export function AppendixBusCheckClient() {
   const { tripId } = useParams<{ tripId: string }>();
   const { trip } = useTrip(tripId);
 
-  const [buses, setBuses] = useState<BusEntry[]>([]);
-  const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const isPending = useRef(false);
+  const { user } = useAuth();
+  const { buses, status, updateBus, addBuses, removeBus } = useBusCheck(tripId);
 
   // One sig canvas ref per bus (keyed by bus id)
   const sigRefs = useRef<Record<string, SignatureCanvasHandle | null>>({});
 
-  // ── Load ───────────────────────────────────────────────────────────────────
+  // ── Edit ───────────────────────────────────────────────────────────────────
 
-  useEffect(() => {
-    const unsub = subscribeToAppendix(tripId, "bus-check", (raw) => {
-      if (isPending.current) return;
-      if (raw?.buses) setBuses(raw.buses as BusEntry[]);
-    });
-    return () => unsub();
-  }, [tripId]);
-
-  // ── Save ───────────────────────────────────────────────────────────────────
-
-  function scheduleSave(updated: BusEntry[]) {
-    isPending.current = true;
-    setStatus("saving");
-    clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(async () => {
-      await saveAppendix(tripId, "bus-check", { buses: updated });
-      isPending.current = false;
-      setStatus("saved");
-      setTimeout(() => setStatus("idle"), 2000);
-    }, 1200);
+  /** Inspection work. The first mark on a free bus shows other inspectors that it's taken. */
+  function inspect(bus: BusEntry, patch: BusPatch) {
+    const claim = user && !bus.claim && !bus.signature
+      ? { claim: { by: user.uid, name: bus.inspectorName || user.displayName || "אחראי/ת הטיול", at: Date.now() } }
+      : {};
+    updateBus(bus.id, { ...patch, ...claim });
   }
 
-  function updateBus(id: string, patch: Partial<BusEntry>) {
-    const updated = buses.map((b) => b.id === id ? { ...b, ...patch } : b);
-    setBuses(updated);
-    scheduleSave(updated);
-  }
-
-  function saveSignature(id: string) {
-    const handle = sigRefs.current[id];
+  function saveSignature(bus: BusEntry) {
+    const handle = sigRefs.current[bus.id];
     if (!handle || handle.isEmpty()) return;
-    const sig = handle.toDataURL();
-    updateBus(id, { signature: sig });
+    inspect(bus, { signature: handle.toDataURL() });
   }
 
   function clearSignature(id: string) {
@@ -200,11 +152,11 @@ export function AppendixBusCheckClient() {
       if (buses.length > 0 && !confirm("פעולה זו תוסיף את האוטובוסים מטבלת השליטה לרשימה הקיימת. להמשיך?")) {
         return;
       }
-      const imported: BusEntry[] = vavBuses.map((b, i) => {
-        const busNum = String(buses.length + i + 1);
+      const { num, order } = nextBus();
+      addBuses(vavBuses.map((b, i) => {
         const driver = getVavDriver(b);
         const gradeClass = formatVavClassSelections(b.classSelections);
-        const newBus = emptyBus(busNum);
+        const newBus = emptyBus(crypto.randomUUID(), order + i, String(num + i));
         newBus.gradeClass = gradeClass;
         if (driver?.name) newBus.driverName = driver.name;
         if (driver?.phone) newBus.driverPhone = driver.phone;
@@ -212,26 +164,20 @@ export function AppendixBusCheckClient() {
         if (trip?.name) newBus.area = trip.name;
         if (trip?.transport) newBus.companyName = trip.transport;
         return newBus;
-      });
-      const updated = [...buses, ...imported];
-      setBuses(updated);
-      scheduleSave(updated);
+      }));
     } catch (err) {
       console.error("Error importing buses from vav:", err);
       alert("אירעה שגיאה בייבוא הנתונים מטבלת השליטה.");
     }
   }
 
-  function addBus() {
-    const updated = [...buses, emptyBus(String(buses.length + 1))];
-    setBuses(updated);
-    scheduleSave(updated);
+  function nextBus() {
+    return { num: buses.length + 1, order: Math.max(-1, ...buses.map((b) => b.order)) + 1 };
   }
 
-  function removeBus(id: string) {
-    const updated = buses.filter((b) => b.id !== id);
-    setBuses(updated);
-    scheduleSave(updated);
+  function addBus() {
+    const { num, order } = nextBus();
+    addBuses([emptyBus(crypto.randomUUID(), order, String(num))]);
   }
 
   // ── Print ──────────────────────────────────────────────────────────────────
@@ -247,43 +193,19 @@ export function AppendixBusCheckClient() {
     printHTML(buildBusHTML(bus), `נספח ט"ו — אוטובוס ${bus.busNum || buses.indexOf(bus) + 1}`);
   }
 
-  // ── Field helpers ──────────────────────────────────────────────────────────
-
-  const inputCls = "w-full text-sm border border-border rounded-[var(--radius-sm)] px-3 py-2 focus:outline-none focus:border-primary";
-  const labelCls = "text-xs font-medium text-muted-foreground";
-
-  function CheckToggle({ val, onChange }: { val: CheckVal; onChange: (v: CheckVal) => void }) {
-    return (
-      <div className="flex gap-2 justify-center">
-        <button
-          onClick={() => onChange(val === "ok" ? "" : "ok")}
-          className={`px-2.5 py-1 text-xs rounded-[var(--radius-sm)] border transition-colors ${val === "ok" ? "bg-[var(--success)] text-white border-transparent" : "border-border text-muted-foreground hover:border-[var(--success)] hover:text-[var(--success)]"}`}
-        >
-          תקין
-        </button>
-        <button
-          onClick={() => onChange(val === "fail" ? "" : "fail")}
-          className={`px-2.5 py-1 text-xs rounded-[var(--radius-sm)] border transition-colors ${val === "fail" ? "bg-destructive text-white border-transparent" : "border-border text-muted-foreground hover:border-destructive hover:text-destructive"}`}
-        >
-          לא תקין
-        </button>
-      </div>
-    );
-  }
-
   // ── Render ─────────────────────────────────────────────────────────────────
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-foreground">{'נספח ט"ו — בדיקת אוטובוס לפני היציאה לטיול'}</h1>
           <p className="text-sm text-muted-foreground mt-0.5">{trip?.name ?? ""}</p>
         </div>
         <div className="flex items-center gap-3">
-          <span className={`text-xs flex-shrink-0 ${status === "saved" ? "text-[var(--success)]" : "text-muted-foreground"}`}>
-            {status === "saving" ? "שומר..." : status === "saved" ? "נשמר ✓" : ""}
+          <span className={`text-xs flex-shrink-0 ${status === "saved" ? "text-[var(--success)]" : status === "error" ? "text-destructive" : "text-muted-foreground"}`}>
+            {status === "saving" ? "שומר..." : status === "saved" ? "נשמר ✓" : status === "error" ? "השמירה נכשלה. בדוק/י את החיבור ונסה/י שוב." : ""}
           </span>
           {buses.length > 1 && (
             <button onClick={printAll}
@@ -294,6 +216,7 @@ export function AppendixBusCheckClient() {
               הדפס הכל
             </button>
           )}
+          <ShareBusCheck tripId={tripId} tripName={trip?.name ?? ""} hasBuses={buses.length > 0} />
         </div>
       </div>
 
@@ -321,9 +244,12 @@ export function AppendixBusCheckClient() {
       {buses.map((bus, idx) => (
         <div key={bus.id} className="bg-white rounded-[var(--radius)] border border-border shadow-[var(--shadow-card)] overflow-hidden">
           {/* Bus header bar */}
-          <div className="flex items-center justify-between px-5 py-3 bg-[#1b4332] text-white">
-            <span className="font-semibold text-sm">אוטובוס {bus.busNum || idx + 1}</span>
-            <div className="flex gap-2">
+          <div className="flex items-center justify-between gap-3 px-5 py-3 bg-[#1b4332] text-white">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-semibold text-sm">אוטובוס {bus.busNum || idx + 1}</span>
+              <BusState bus={bus} />
+            </div>
+            <div className="flex gap-2 flex-shrink-0">
               <button onClick={() => printOne(bus)}
                 className="text-xs px-3 py-1 border border-white/40 rounded hover:bg-white/10 transition-colors flex items-center gap-1">
                 <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -339,110 +265,25 @@ export function AppendixBusCheckClient() {
           <div className="p-5 space-y-5">
             {/* Header fields */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="space-y-1">
-                <label className={labelCls}>מספר אוטובוס</label>
-                <input className={inputCls} value={bus.busNum}
-                  onChange={(e) => updateBus(bus.id, { busNum: e.target.value })} placeholder="1" />
-              </div>
-              <div className="space-y-1">
-                <label className={labelCls}>אזור הטיול</label>
-                <input className={inputCls} value={bus.area}
-                  onChange={(e) => updateBus(bus.id, { area: e.target.value })} />
-              </div>
-              <div className="space-y-1">
-                <label className={labelCls}>שכבת גיל / כיתה</label>
-                <input className={inputCls} value={bus.gradeClass}
-                  onChange={(e) => updateBus(bus.id, { gradeClass: e.target.value })} />
-              </div>
-              <div className="space-y-1">
-                <label className={labelCls}>תאריך</label>
-                <input type="date" className={inputCls} value={bus.date}
-                  onChange={(e) => updateBus(bus.id, { date: e.target.value })} />
-              </div>
+              <Field label="מספר אוטובוס" value={bus.busNum} placeholder="1" onChange={(busNum) => updateBus(bus.id, { busNum })} />
+              <Field label="אזור הטיול" value={bus.area} onChange={(area) => updateBus(bus.id, { area })} />
+              <Field label="שכבת גיל / כיתה" value={bus.gradeClass} onChange={(gradeClass) => updateBus(bus.id, { gradeClass })} />
+              <Field label="תאריך" type="date" value={bus.date} onChange={(date) => updateBus(bus.id, { date })} />
             </div>
 
-            {/* Driver + Company */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold text-foreground border-b border-border pb-1">פרטי הנהג</h3>
-                <div className="space-y-1">
-                  <label className={labelCls}>שם</label>
-                  <input className={inputCls} value={bus.driverName}
-                    onChange={(e) => updateBus(bus.id, { driverName: e.target.value })} />
-                </div>
-                <div className="space-y-1">
-                  <label className={labelCls}>מספר טלפון נייד</label>
-                  <input className={inputCls} dir="ltr" value={bus.driverPhone}
-                    onChange={(e) => updateBus(bus.id, { driverPhone: e.target.value })} />
-                </div>
-              </div>
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold text-foreground border-b border-border pb-1">פרטי חברת ההסעה</h3>
-                <div className="space-y-1">
-                  <label className={labelCls}>שם החברה</label>
-                  <input className={inputCls} value={bus.companyName}
-                    onChange={(e) => updateBus(bus.id, { companyName: e.target.value })} />
-                </div>
-                <div className="space-y-1">
-                  <label className={labelCls}>מספר טלפון במשרד החברה</label>
-                  <input className={inputCls} dir="ltr" value={bus.companyPhone}
-                    onChange={(e) => updateBus(bus.id, { companyPhone: e.target.value })} />
-                </div>
-                <div className="space-y-1">
-                  <label className={labelCls}>מספר רישוי הרכב</label>
-                  <input className={inputCls} dir="ltr" value={bus.licenseNum}
-                    onChange={(e) => updateBus(bus.id, { licenseNum: e.target.value })} />
-                </div>
-                <div className="space-y-1">
-                  <label className={labelCls}>שנתון האוטובוס (לא מעל 10 שנים)</label>
-                  <CheckToggle val={bus.busAge}
-                    onChange={(v) => updateBus(bus.id, { busAge: v })} />
-                </div>
-              </div>
-            </div>
-
-            {/* Checklist */}
-            <div>
-              <h3 className="text-xs font-semibold text-foreground border-b border-border pb-1 mb-3">רשימת תיוג</h3>
-              <div className="space-y-2">
-                {CHECK_ITEMS.map((item, i) => (
-                  <div key={i} className="flex items-center justify-between gap-4 py-2 border-b border-border/50 last:border-0">
-                    <span className="text-sm flex-1">{item}</span>
-                    <CheckToggle
-                      val={bus.checks[i] ?? ""}
-                      onChange={(v) => {
-                        const checks = [...bus.checks];
-                        checks[i] = v;
-                        updateBus(bus.id, { checks });
-                      }}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
+            <BusVehicleFields bus={bus} onChange={(patch) => patch.busAge === undefined ? updateBus(bus.id, patch) : inspect(bus, patch)} />
+            <BusChecklist bus={bus} onChange={(patch) => inspect(bus, patch)} />
 
             {/* Inspector + Signature */}
             <div className="space-y-3">
               <h3 className="text-xs font-semibold text-foreground border-b border-border pb-1">פרטי הבודק וחתימה</h3>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="space-y-1">
-                  <label className={labelCls}>שם הבודק</label>
-                  <input className={inputCls} value={bus.inspectorName}
-                    onChange={(e) => updateBus(bus.id, { inspectorName: e.target.value })} />
-                </div>
-                <div className="space-y-1">
-                  <label className={labelCls}>תפקיד</label>
-                  <input className={inputCls} value={bus.inspectorRole}
-                    onChange={(e) => updateBus(bus.id, { inspectorRole: e.target.value })} />
-                </div>
-                <div className="space-y-1">
-                  <label className={labelCls}>מספר טלפון</label>
-                  <input className={inputCls} dir="ltr" value={bus.inspectorPhone}
-                    onChange={(e) => updateBus(bus.id, { inspectorPhone: e.target.value })} />
-                </div>
+                <Field label="שם הבודק" value={bus.inspectorName} onChange={(inspectorName) => updateBus(bus.id, { inspectorName })} />
+                <Field label="תפקיד" value={bus.inspectorRole} onChange={(inspectorRole) => updateBus(bus.id, { inspectorRole })} />
+                <Field label="מספר טלפון" type="tel" ltr value={bus.inspectorPhone} onChange={(inspectorPhone) => updateBus(bus.id, { inspectorPhone })} />
               </div>
               <div className="space-y-2">
-                <label className={labelCls}>חתימה</label>
+                <p className="text-xs font-medium text-muted-foreground">חתימה</p>
                 {bus.signature ? (
                   <div className="flex items-center gap-4">
                     <img src={bus.signature} alt="חתימה"
@@ -457,7 +298,7 @@ export function AppendixBusCheckClient() {
                     <SignatureCanvas
                       ref={(el) => { sigRefs.current[bus.id] = el; }}
                     />
-                    <button onClick={() => saveSignature(bus.id)}
+                    <button onClick={() => saveSignature(bus)}
                       className="px-3 py-1.5 text-sm border border-border rounded-[var(--radius-sm)] hover:bg-muted/50 transition-colors">
                       שמור חתימה
                     </button>
