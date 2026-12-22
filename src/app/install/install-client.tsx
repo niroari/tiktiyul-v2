@@ -302,7 +302,7 @@ export function InstallClient() {
         </div>
 
         <p className="text-center text-xs text-muted-foreground">
-          tiktiyul.vercel.app
+          tiktiyul-v2.vercel.app
         </p>
       </div>
     </div>
