@@ -57,7 +57,7 @@ export function RevokeLinksCard() {
         <CardTitle className="text-base font-semibold">ביטול כל הלינקים</CardTitle>
         <CardDescription>
           בסוף הטיול כדאי לבטל את הלינקים שנשלחו למורים, לבודקי האוטובוסים ולשותפים.
-          לינקים לחתימה וחיבורי טלגרם לא מתבטלים כאן.
+          לינקים לחתימה לא מתבטלים כאן.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">

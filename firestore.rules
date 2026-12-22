@@ -2,8 +2,8 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Links and codes (classTokens, roomFillTokens, tripViewTokens, tripPinCodes,
-    // trip_pin_codes) are deliberately absent: only the server reads and writes them.
+    // Links (classTokens, roomFillTokens, tripViewTokens) are deliberately absent:
+    // only the server reads and writes them.
     // A readable token collection can be listed, and that reveals every trip.
 
     // ── Signatures ────────────────────────────────────────────────────────────

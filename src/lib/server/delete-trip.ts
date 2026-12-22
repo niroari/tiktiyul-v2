@@ -5,9 +5,11 @@ import { deleteRefs, TRIP_LINK_COLLECTIONS } from "@/lib/server/trip-links";
 // A new collection like this must be added here, or its records outlive the trip.
 const LINKED_COLLECTIONS = [
   ...Object.values(TRIP_LINK_COLLECTIONS),
+  "signatures",
+  // Left over from the removed Telegram bot. Nothing writes these any more, but
+  // trips created before its removal may still have records here.
   "tripPinCodes",
   "trip_pin_codes",
-  "signatures",
   "telegram_sessions",
   "trip_reminders",
   "trip_alert_logs",
