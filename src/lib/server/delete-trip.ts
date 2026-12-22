@@ -1,13 +1,10 @@
 import type { Firestore } from "firebase-admin/firestore";
+import { deleteRefs, TRIP_LINK_COLLECTIONS } from "@/lib/server/trip-links";
 
 // Records kept outside the trip document that point at it with a tripId field.
 // A new collection like this must be added here, or its records outlive the trip.
 const LINKED_COLLECTIONS = [
-  "inviteTokens",
-  "classTokens",
-  "roomFillTokens",
-  "tripViewTokens",
-  "busCheckTokens",
+  ...Object.values(TRIP_LINK_COLLECTIONS),
   "tripPinCodes",
   "trip_pin_codes",
   "signatures",
@@ -29,12 +26,7 @@ export async function deleteTripData(db: Firestore, files: FileStore, tripId: st
   const snaps = await Promise.all(
     LINKED_COLLECTIONS.map((name) => db.collection(name).where("tripId", "==", tripId).select().get())
   );
-  const refs = snaps.flatMap((snap) => snap.docs.map((d) => d.ref));
-  for (let i = 0; i < refs.length; i += 400) {
-    const batch = db.batch();
-    refs.slice(i, i + 400).forEach((ref) => batch.delete(ref));
-    await batch.commit();
-  }
+  await deleteRefs(db, snaps.flatMap((snap) => snap.docs.map((d) => d.ref)));
 
   // The slash keeps the prefix from matching another trip whose id starts the same.
   await files.deleteFiles({ prefix: `trips/${tripId}/` });

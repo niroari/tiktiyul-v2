@@ -1,3 +1,4 @@
+import { RevokeLinksCard } from "./revoke-links-card";
 import { TripMetadataForm } from "./trip-metadata-form";
 import { TelegramAssistantCard } from "./telegram-assistant-card";
 
@@ -16,6 +17,10 @@ export default function SettingsPage() {
 
       <div className="border-t pt-8">
         <TelegramAssistantCard />
+      </div>
+
+      <div className="border-t pt-8">
+        <RevokeLinksCard />
       </div>
     </div>
   );
